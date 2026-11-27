@@ -331,12 +331,13 @@ function fmt(v) { return 'R$ '+(v||0).toLocaleString('pt-BR',{minimumFractionDig
 // DASHBOARD
 async function pagDashboard() {
   const clientes = await api('clientes?select=id,razao_social,honorario&status=eq.Ativo');
-  const clienteObs = await api('cliente_obrigacoes?select=cliente_id,obrigacao_id');
-  const obrigacoesInfo = await api('obrigacoes?select=id,prazo');
-  const prazoPorObrigacao = {};
-  obrigacoesInfo.forEach(o => { prazoPorObrigacao[o.id] = o.prazo; });
+  let clienteObs = await api('cliente_obrigacoes?select=*');
+  const obrigacoesInfo = await api('obrigacoes?select=*');
+  const prazoPorObrigacao = {}, prazoFinalPorObrigacao = {};
+  obrigacoesInfo.forEach(o => { prazoPorObrigacao[o.id] = o.prazo; prazoFinalPorObrigacao[o.id] = o.prazo_final; });
   const demandasFeitas = await api(`demandas?mes=eq.${mesSel}&ano=eq.${anoSel}&feito=eq.true&select=cliente_id,obrigacao_id`);
   const feitoSet = new Set(demandasFeitas.map(d => d.cliente_id+'-'+d.obrigacao_id));
+  clienteObs = await vinculosDasTarefas(clienteObs, v => feitoSet.has(v.cliente_id+'-'+v.obrigacao_id));
   const clientesPorObrigacao = {};
   clienteObs.forEach(co => {
     (clientesPorObrigacao[co.obrigacao_id] = clientesPorObrigacao[co.obrigacao_id] || []).push(co.cliente_id);
@@ -348,10 +349,12 @@ async function pagDashboard() {
   obrigacoesComCliente.forEach(obId => {
     const todosFeitos = clientesPorObrigacao[obId].every(clId => feitoSet.has(clId+'-'+obId));
     if (todosFeitos) { feitos++; return; }
-    const dia = diaObrigacaoNoMes(prazoPorObrigacao[obId], mesSel);
-    if (dia === null) return;
-    const dataVenc = new Date(anoSel, mesSel, dia); dataVenc.setHours(0,0,0,0);
-    if (dataVenc < hoje) atrasadas++;
+    const final_ = prazoFinalPorObrigacao[obId];
+    const venceu = prazo => { const d = dataDoPrazo(prazo); return !!d && d < hoje; };
+    const atrasou = final_
+      ? clienteObs.some(co => co.obrigacao_id === obId && !feitoSet.has(co.cliente_id+'-'+obId) && venceu(co.momento === 'final' ? final_ : prazoPorObrigacao[obId]))
+      : venceu(prazoPorObrigacao[obId]);
+    if (atrasou) atrasadas++;
   });
   const pendentes = totalDemandas - feitos;
   const pctFeito = totalDemandas > 0 ? Math.round(feitos/totalDemandas*100) : 0;
@@ -937,10 +940,11 @@ async function salvarCliente() {
   };
   let clienteId = id;
   const obsTarefaPorObrig = {};
+  const momentoPorObrig = {};
   if (id) {
     // Guarda as observações por tarefa antes de apagar/recriar os vínculos (senão se perdem a cada salvamento do cadastro).
-    const vinculosComObs = await api(`cliente_obrigacoes?cliente_id=eq.${id}&observacao=not.is.null&select=obrigacao_id,observacao`);
-    if (Array.isArray(vinculosComObs)) vinculosComObs.forEach(v => { if (v.observacao) obsTarefaPorObrig[v.obrigacao_id] = v.observacao; });
+    const vinculosComObs = await api(`cliente_obrigacoes?cliente_id=eq.${id}&select=*`);
+    if (Array.isArray(vinculosComObs)) vinculosComObs.forEach(v => { if (v.observacao) obsTarefaPorObrig[v.obrigacao_id] = v.observacao; if (v.momento) momentoPorObrig[v.obrigacao_id] = v.momento; });
     const clienteAntigo = (await api(`clientes?id=eq.${id}&select=honorario,data_inicio,status`))[0];
     await api(`clientes?id=eq.${id}`, 'PATCH', dados);
     await api(`cliente_obrigacoes?cliente_id=eq.${id}`, 'DELETE');
@@ -964,6 +968,7 @@ async function salvarCliente() {
   for (const ch of checks) {
     const novo = { cliente_id: clienteId, obrigacao_id: ch.value };
     if (obsTarefaPorObrig[ch.value]) novo.observacao = obsTarefaPorObrig[ch.value];
+    if (momentoPorObrig[ch.value]) novo.momento = momentoPorObrig[ch.value];
     await api('cliente_obrigacoes', 'POST', novo);
   }
   fecharModal('ov-cliente');
@@ -972,10 +977,24 @@ async function salvarCliente() {
 }
 
 async function excluirCliente(id, nome) {
-  if (!confirm(`Excluir "${nome}"? Esta ação não pode ser desfeita.`)) return;
-  await api(`clientes?id=eq.${id}`, 'DELETE');
+  if (!confirm(`Excluir "${nome}"? Esta ação não pode ser desfeita e apaga também os dados ligados a ele (documentos, certificado, histórico).\n\nSe o cliente só saiu da carteira, o melhor é abrir o cadastro e mudar o status para CANCELADO: ele sai das tarefas e o histórico e as dívidas ficam guardados.`)) return;
+  const res = await api(`clientes?id=eq.${id}`, 'DELETE');
+  if (!Array.isArray(res) || res.length === 0) {
+    alert(`NÃO foi possível excluir "${nome}". O cadastro continua no sistema.\n\nAbra o cadastro dele e mude o status para CANCELADO: ele sai das tarefas.` + (res && res.message ? `\n\nResposta do banco: ${res.message}` : ''));
+    return;
+  }
+  await api(`cliente_obrigacoes?cliente_id=eq.${id}`, 'DELETE');
   toast('Cliente excluído!', 'success');
   pagClientes();
+}
+
+// Vínculos que valem nas tarefas: só os de clientes Ativos. Cancelado/Suspenso/excluído só continua aparecendo
+// no mês em que a tarefa dele já está marcada como feita (para não sumir o histórico).
+async function vinculosDasTarefas(vinculos, jaFeito) {
+  const lista = await api('clientes?select=id,status');
+  if (!Array.isArray(lista) || !Array.isArray(vinculos)) return vinculos;
+  const ativos = new Set(lista.filter(c => (c.status || 'Ativo') === 'Ativo').map(c => c.id));
+  return vinculos.filter(v => ativos.has(v.cliente_id) || jaFeito(v));
 }
 
 // DEMANDAS
@@ -1022,27 +1041,47 @@ function diaObrigacaoNoMes(prazo, mesAtual) {
   return null;
 }
 
+// Tarefa dividida (ex.: Emissão de Nota Fiscal): tem "prazo" (início do mês) e "prazo_final" (final do mês).
+// Cada empresa tem um marcador fixo (cliente_obrigacoes.momento = 'inicio' ou 'final'). Sem marcador conta no prazo do início.
+function novoStat() { return { total: 0, feitos: 0, fim: 0, fimFeitos: 0 }; }
+function somarStat(st, co, feito) {
+  st.total++; if (feito) st.feitos++;
+  if (co.momento === 'final') { st.fim++; if (feito) st.fimFeitos++; }
+}
+function pendentesPorGrupo(s) {
+  const fim = (s.fim || 0) - (s.fimFeitos || 0);
+  return { inicio: (s.total - s.feitos) - fim, final: fim };
+}
+function dataDoPrazo(prazo) {
+  const dia = diaObrigacaoNoMes(prazo, mesSel);
+  return dia === null ? null : new Date(anoSel, mesSel, dia);
+}
+
 async function renderDemandasCalendario() {
   const obrigacoes = await api('obrigacoes?order=prazo');
-  const clienteObs = await api('cliente_obrigacoes?select=cliente_id,obrigacao_id');
+  const clienteObs = await api('cliente_obrigacoes?select=*');
   const demandasFeitas = await api(`demandas?mes=eq.${mesSel}&ano=eq.${anoSel}&feito=eq.true&select=cliente_id,obrigacao_id`);
   const feitoSet = new Set(demandasFeitas.map(d => d.cliente_id+'-'+d.obrigacao_id));
+  const vinculosValidos = await vinculosDasTarefas(clienteObs, v => feitoSet.has(v.cliente_id+'-'+v.obrigacao_id));
   // Guarda nas variáveis globais (mesmas usadas em "Por obrigação") pra poder reaproveitar
   // renderCardsObrigacoesDemandas() na lista filtrada do dia clicado.
   obrigacoesTodasDemandas = obrigacoes;
   const stats = statsObrigacoesDemandas = {};
-  obrigacoes.forEach(ob => { stats[ob.id] = { total: 0, feitos: 0 }; });
-  clienteObs.forEach(co => {
-    if (!stats[co.obrigacao_id]) return;
-    stats[co.obrigacao_id].total++;
-    if (feitoSet.has(co.cliente_id+'-'+co.obrigacao_id)) stats[co.obrigacao_id].feitos++;
+  obrigacoes.forEach(ob => { stats[ob.id] = novoStat(); });
+  vinculosValidos.forEach(co => {
+    if (stats[co.obrigacao_id]) somarStat(stats[co.obrigacao_id], co, feitoSet.has(co.cliente_id+'-'+co.obrigacao_id));
   });
   const porDia = {};
-  obrigacoes.forEach(ob => {
-    const dia = diaObrigacaoNoMes(ob.prazo, mesSel);
+  const porNoDia = (prazo, item) => {
+    const dia = diaObrigacaoNoMes(prazo, mesSel);
     if (!dia) return;
     if (!porDia[dia]) porDia[dia] = [];
-    porDia[dia].push(ob);
+    porDia[dia].push(item);
+  };
+  obrigacoes.forEach(ob => {
+    if (!ob.prazo_final) { porNoDia(ob.prazo, { ob }); return; }
+    porNoDia(ob.prazo, { ob, grupo: 'inicio' });
+    porNoDia(ob.prazo_final, { ob, grupo: 'final' });
   });
   const primeiroDiaSemana = new Date(anoSel, mesSel, 1).getDay();
   const totalDias = new Date(anoSel, mesSel + 1, 0).getDate();
@@ -1056,10 +1095,11 @@ async function renderDemandasCalendario() {
     const temObrig = obsHoje.length > 0;
     celulas += `<div ${temObrig?`onclick="abrirObrigacoesDoDia(${dia})" style="cursor:pointer;background:#fff;border:1px solid var(--border);${ehHoje?'border-color:var(--gold);border-width:2px;':''}border-radius:8px;min-height:96px;padding:6px;display:flex;flex-direction:column;gap:4px"`:`style="background:#fff;border:1px solid var(--border);${ehHoje?'border-color:var(--gold);border-width:2px;':''}border-radius:8px;min-height:96px;padding:6px;display:flex;flex-direction:column;gap:4px"`}>
       <div style="font-size:12px;font-weight:600;color:${ehHoje?'var(--gold)':'var(--navy)'}">${dia}</div>
-      ${obsHoje.map(ob => {
-        const s = stats[ob.id] || { total: 0, feitos: 0 };
-        const pend = s.total - s.feitos;
-        return `<div onclick="event.stopPropagation();verDemanda('${ob.id}','${ob.nome.replace(/'/g,"\\'")}')" title="${ob.nome}" style="cursor:pointer;font-size:10.5px;background:${pend>0?'#FEF3C7':'#DCFCE7'};color:${pend>0?'#92400E':'#166534'};padding:2px 6px;border-radius:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ob.nome}</div>`;
+      ${obsHoje.map(({ ob, grupo }) => {
+        const s = stats[ob.id] || novoStat();
+        const pend = grupo ? pendentesPorGrupo(s)[grupo] : s.total - s.feitos;
+        const rotulo = grupo ? `${ob.nome} · ${grupo === 'final' ? 'final' : 'início'}` : ob.nome;
+        return `<div onclick="event.stopPropagation();verDemanda('${ob.id}','${ob.nome.replace(/'/g,"\\'")}')" title="${rotulo}" style="cursor:pointer;font-size:10.5px;background:${pend>0?'#FEF3C7':'#DCFCE7'};color:${pend>0?'#92400E':'#166534'};padding:2px 6px;border-radius:5px;flex-shrink:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;line-height:1.3">${grupo ? `<b>${grupo === 'final' ? 'FINAL' : 'INÍCIO'}:</b> ` : ''}${ob.nome}</div>`;
       }).join('')}
     </div>`;
   }
@@ -1067,10 +1107,10 @@ async function renderDemandasCalendario() {
   body.innerHTML = `
     <div class="card">
       <div class="card-body">
-        <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-bottom:8px">
+        <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-bottom:8px">
           ${diasSemana.map(d => `<div style="text-align:center;font-size:11px;font-weight:600;color:#9CA3AF">${d}</div>`).join('')}
         </div>
-        <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:8px">${celulas}</div>
+        <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px">${celulas}</div>
         <div style="display:flex;gap:16px;margin-top:16px;font-size:12px;color:#6B7280">
           <div style="display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:3px;background:#FEF3C7;display:inline-block"></span> Com pendência</div>
           <div style="display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:3px;background:#DCFCE7;display:inline-block"></span> Tudo feito</div>
@@ -1090,7 +1130,7 @@ async function renderDemandasCalendario() {
 }
 
 function abrirObrigacoesDoDia(dia) {
-  const obsHoje = obrigacoesTodasDemandas.filter(ob => diaObrigacaoNoMes(ob.prazo, mesSel) === dia);
+  const obsHoje = obrigacoesTodasDemandas.filter(ob => diaObrigacaoNoMes(ob.prazo, mesSel) === dia || (ob.prazo_final && diaObrigacaoNoMes(ob.prazo_final, mesSel) === dia));
   document.getElementById('modal-dia-titulo').textContent = `Obrigações de ${String(dia).padStart(2,'0')}/${String(mesSel+1).padStart(2,'0')}/${anoSel}`;
   document.getElementById('modal-dia-conteudo').innerHTML = renderCardsObrigacoesDemandas(obsHoje);
   document.getElementById('ov-dia-obrigacoes').classList.add('show');
@@ -1098,6 +1138,19 @@ function abrirObrigacoesDoDia(dia) {
 
 function statusPrazoObrigacao(ob, s) {
   if (s.total === 0 || s.feitos === s.total) return null;
+  if (ob.prazo_final) {
+    const pend = pendentesPorGrupo(s);
+    const hojeD = new Date(); hojeD.setHours(0,0,0,0);
+    const avisos = [['inicio', ob.prazo, 'início'], ['final', ob.prazo_final, 'final']].map(([grupo, prazo, nome]) => {
+      const data = pend[grupo] > 0 ? dataDoPrazo(prazo) : null;
+      if (!data) return null;
+      const diff = Math.round((data - hojeD) / 86400000);
+      if (diff < 0) return { texto: `Vencida (${nome}: ${pend[grupo]})`, badge: 'badge-danger', peso: 0 };
+      if (diff <= 3) return { texto: `${diff === 0 ? 'Vence hoje' : `Vence em ${diff} dia(s)`} (${nome}: ${pend[grupo]})`, badge: 'badge-warning', peso: 1 };
+      return grupo === 'final' ? { texto: `${pend[grupo]} para o final do mês`, badge: 'badge-info', peso: 2 } : null;
+    }).filter(Boolean).sort((a, b) => a.peso - b.peso);
+    return avisos[0] || null;
+  }
   const dia = diaObrigacaoNoMes(ob.prazo, mesSel);
   if (dia === null) return null;
   const hoje = new Date(); hoje.setHours(0,0,0,0);
@@ -1121,7 +1174,7 @@ function renderCardsObrigacoesDemandas(lista) {
           <div style="width:36px;height:36px;border-radius:8px;background:${concluida?'var(--success)':'#EEF2FF'};display:flex;align-items:center;justify-content:center"><i class="ti ${concluida?'ti-check':'ti-checkbox'}" style="color:${concluida?'#fff':'var(--navy)'}"></i></div>
           <div>
             <div style="font-weight:600;color:var(--navy)">${ob.nome}</div>
-            <div style="font-size:12px;color:#9CA3AF">${ob.prazo} · ${ob.periodicidade} · ${ob.regime}</div>
+            <div style="font-size:12px;color:#9CA3AF">${ob.prazo_final ? `Início: dia ${ob.prazo} · Final: dia ${ob.prazo_final}` : ob.prazo} · ${ob.periodicidade} · ${ob.regime}</div>
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:14px">
@@ -1147,15 +1200,13 @@ function filtrarObrigacoesDemandas() {
 
 async function renderDemandasPorObrigacao() {
   obrigacoesTodasDemandas = await api('obrigacoes?order=prazo');
-  const clienteObs = await api('cliente_obrigacoes?select=cliente_id,obrigacao_id');
+  const clienteObs = await api('cliente_obrigacoes?select=*');
   const demandasFeitas = await api(`demandas?mes=eq.${mesSel}&ano=eq.${anoSel}&feito=eq.true&select=cliente_id,obrigacao_id`);
   const feitoSet = new Set(demandasFeitas.map(d => d.cliente_id+'-'+d.obrigacao_id));
   statsObrigacoesDemandas = {};
-  obrigacoesTodasDemandas.forEach(ob => { statsObrigacoesDemandas[ob.id] = { total: 0, feitos: 0 }; });
-  clienteObs.forEach(co => {
-    if (!statsObrigacoesDemandas[co.obrigacao_id]) return;
-    statsObrigacoesDemandas[co.obrigacao_id].total++;
-    if (feitoSet.has(co.cliente_id+'-'+co.obrigacao_id)) statsObrigacoesDemandas[co.obrigacao_id].feitos++;
+  obrigacoesTodasDemandas.forEach(ob => { statsObrigacoesDemandas[ob.id] = novoStat(); });
+  (await vinculosDasTarefas(clienteObs, v => feitoSet.has(v.cliente_id+'-'+v.obrigacao_id))).forEach(co => {
+    if (statsObrigacoesDemandas[co.obrigacao_id]) somarStat(statsObrigacoesDemandas[co.obrigacao_id], co, feitoSet.has(co.cliente_id+'-'+co.obrigacao_id));
   });
   const body = document.getElementById('demandas-body');
   if (obrigacoesTodasDemandas.length === 0) {
@@ -1319,7 +1370,8 @@ function valorMascaraParaNumero(texto) {
 }
 
 async function verDemanda(obId, obNome) {
-  const obDados = (await api(`obrigacoes?id=eq.${obId}&select=precisa_nf`))[0];
+  const obDados = (await api(`obrigacoes?id=eq.${obId}&select=*`))[0];
+  const dividida = !!obDados?.prazo_final;
   const precisaNf = !!obDados?.precisa_nf;
   const clienteObs = await api(`cliente_obrigacoes?obrigacao_id=eq.${obId}&select=cliente_id,clientes(id,razao_social,segmento)`);
   clienteObs.sort((a,b) => (a.clientes?.razao_social||'').localeCompare(b.clientes?.razao_social||'', 'pt-BR'));
@@ -1330,8 +1382,9 @@ async function verDemanda(obId, obNome) {
   for (let i = clienteObs.length - 1; i >= 0; i--) { if (vistosCliente.has(clienteObs[i].cliente_id)) clienteObs.splice(i, 1); else vistosCliente.add(clienteObs[i].cliente_id); }
   // Observação por empresa nesta tarefa (busca separada: se a coluna ainda não existir no banco, a tela continua funcionando sem ela)
   const obsPorCliente = {};
-  const obsLista = await api(`cliente_obrigacoes?obrigacao_id=eq.${obId}&select=cliente_id,observacao`);
-  if (Array.isArray(obsLista)) obsLista.forEach(o => { obsPorCliente[o.cliente_id] = o.observacao || ''; });
+  const momentoPorCliente = {};
+  const obsLista = await api(`cliente_obrigacoes?obrigacao_id=eq.${obId}&select=*`);
+  if (Array.isArray(obsLista)) obsLista.forEach(o => { obsPorCliente[o.cliente_id] = o.observacao || ''; if (o.momento) momentoPorCliente[o.cliente_id] = o.momento; });
   const escAttr = s => String(s||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   // Etapas (caixinhas extras por empresa nesta tarefa). Se as tabelas ainda não existirem no banco, a tela segue sem elas.
   let etapas = await api(`obrigacao_etapas?obrigacao_id=eq.${obId}&order=ordem,created_at`);
@@ -1341,6 +1394,9 @@ async function verDemanda(obId, obNome) {
   const etapasNaLista = etapas.length ? await api(`etapa_nao_aplica?obrigacao_id=eq.${obId}&select=cliente_id,etapa_id`) : [];
   const etapaNaSet = new Set((Array.isArray(etapasNaLista) ? etapasNaLista : []).map(e => e.cliente_id + '-' + e.etapa_id));
   const demandas = await api(`demandas?obrigacao_id=eq.${obId}&mes=eq.${mesSel}&ano=eq.${anoSel}`);
+  const feitosDoMes = new Set(demandas.filter(d => d.feito).map(d => d.cliente_id));
+  const vinculosDaTela = await vinculosDasTarefas(clienteObs, v => feitosDoMes.has(v.cliente_id));
+  clienteObs.splice(0, clienteObs.length, ...vinculosDaTela);
   const notas = precisaNf ? await api(`demanda_notas?obrigacao_id=eq.${obId}&mes=eq.${mesSel}&ano=eq.${anoSel}&order=created_at`) : [];
   const notasPorCliente = {};
   notas.forEach(n => { (notasPorCliente[n.cliente_id] = notasPorCliente[n.cliente_id] || []).push(n); });
@@ -1351,6 +1407,12 @@ async function verDemanda(obId, obNome) {
   const total = clienteObs.length;
   const feitos = feitosIds.length;
   const pct = total > 0 ? Math.round(feitos/total*100) : 0;
+  // Tarefa dividida: quem é do final do mês só fica "pendente" quando o dia chega.
+  const dataFinal = dividida ? dataDoPrazo(obDados.prazo_final) : null;
+  const hojeTela = new Date(); hojeTela.setHours(0,0,0,0);
+  window._finalAindaNaoChegou = !!dataFinal && hojeTela < dataFinal;
+  window._diaFinalTarefa = dividida ? obDados.prazo_final : '';
+  if (!window._filtroMomento || window._filtroMomento.obId !== obId) window._filtroMomento = { obId, valor: '' };
   const c = document.getElementById('content');
   c.innerHTML = `
     <div class="page-header no-print">
@@ -1385,21 +1447,26 @@ async function verDemanda(obId, obNome) {
           <input id="busca-demanda-empresa" placeholder="Buscar empresa..." oninput="filtrarEmpresasDemanda()" style="height:38px;padding:0 10px 0 34px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px;width:100%">
         </div>
       </div>
+      ${dividida ? `<div class="no-print" id="filtro-momento" style="display:flex;align-items:center;gap:8px;padding:0 20px 12px;flex-wrap:wrap">
+        <span style="font-size:13px;color:#6B7280">Mostrar:</span>
+        ${[['', 'Todas'], ['inicio', 'Início do mês'], ['final', 'Final do mês'], ['definir', 'Sem marcador']].map(([v, t]) => `<button class="btn btn-sm" data-momento="${v}" data-rotulo="${t}" onclick="filtrarMomento('${v}')">${t}</button>`).join('')}
+      </div>` : ''}
       <div class="no-print" style="display:flex;align-items:center;gap:8px;padding:0 20px 12px;flex-wrap:wrap">
         <span id="barra-demanda-texto" style="font-size:13px;color:#6B7280;margin-right:4px">Marque as empresas na tabela para dar baixa de uma vez</span>
         <button class="btn btn-sm btn-success" onclick="marcarSelecionadasDemanda(true,'${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-check"></i> Marcar selecionadas como Feito</button>
         <button class="btn btn-sm" onclick="marcarSelecionadasDemanda(false,'${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-clock"></i> Voltar para Pendente</button>
       </div>` : ''}
       <table class="table">
-        <thead><tr><th class="no-print" style="width:36px"><input type="checkbox" id="sel-todas-demanda" title="Selecionar todas" onchange="selecionarTodasDemanda(this.checked)"></th><th style="width:24%">Cliente</th><th style="width:15%">Segmento</th><th style="width:${etapas.length ? 26 : 34}%">Observação</th>${etapas.map(e => `<th style="text-align:center;font-size:11px;min-width:90px">${escAttr(e.nome)}</th>`).join('')}<th>Status</th>${precisaNf?'<th>Notas Fiscais</th>':''}<th class="no-print">Ação</th></tr></thead>
+        <thead><tr><th class="no-print" style="width:36px"><input type="checkbox" id="sel-todas-demanda" title="Selecionar todas" onchange="selecionarTodasDemanda(this.checked)"></th><th style="width:24%">Cliente</th><th style="width:15%">Segmento</th>${dividida ? '<th style="min-width:130px">Emissão</th>' : ''}<th style="width:${etapas.length ? 26 : 34}%">Observação</th>${etapas.map(e => `<th style="text-align:center;font-size:11px;min-width:90px">${escAttr(e.nome)}</th>`).join('')}<th>Status</th>${precisaNf?'<th>Notas Fiscais</th>':''}<th class="no-print">Ação</th></tr></thead>
         <tbody>
-          ${total === 0 ? `<tr><td colspan="${(precisaNf?7:6)+etapas.length}"><div class="empty-state"><i class="ti ti-users"></i>Nenhum cliente tem esta obrigação.</div></td></tr>` :
+          ${total === 0 ? `<tr><td colspan="${(precisaNf?7:6)+etapas.length+(dividida?1:0)}"><div class="empty-state"><i class="ti ti-users"></i>Nenhum cliente tem esta obrigação.</div></td></tr>` :
           clienteObs.map(co => {
             const feito = feitosIds.includes(co.cliente_id);
             const notasCliente = notasPorCliente[co.cliente_id] || [];
             const totalCliente = notasCliente.reduce((s,n)=>s+(Number(n.valor_nf)||0),0);
             const nomeEsc = (co.clientes?.razao_social||'').replace(/'/g,"\\'");
-            return `<tr>
+            const momento = momentoPorCliente[co.cliente_id] || '';
+            return `<tr data-momento="${momento}" data-feito="${feito?1:0}">
               <td class="no-print"><input type="checkbox" class="sel-demanda" value="${co.cliente_id}" onchange="atualizarBarraDemanda()"></td>
               <td style="font-weight:500">${co.clientes?.razao_social||'—'}</td>
               <td>
@@ -1409,12 +1476,18 @@ async function verDemanda(obId, obNome) {
                 </select>
                 <div class="so-impressao">${co.clientes?.segmento==='Comércio/Serviço'?'Ambos':(co.clientes?.segmento||'—')}</div>
               </td>
+              ${dividida ? `<td>
+                <div class="no-print" style="display:flex;flex-direction:column;gap:4px">
+                  ${[['inicio','Início do mês'],['final','Final do mês']].map(([v,t]) => `<button class="btn btn-sm btn-momento ${momento===v?'btn-navy':''}" data-valor="${v}" onclick="salvarMomentoDemanda(this,'${co.cliente_id}','${obId}')" style="font-size:11px;white-space:nowrap">${momento===v?'✓ ':''}${t}</button>`).join('')}
+                </div>
+                <div class="so-impressao">${momento==='final'?'Final do mês':momento==='inicio'?'Início do mês':'—'}</div>
+              </td>` : ''}
               <td>
                 <textarea rows="1" class="no-print obs-demanda-input" data-original="${escAttr(obsPorCliente[co.cliente_id])}" placeholder="Observação..." oninput="ajustarAlturaObs(this)" onblur="salvarObservacaoDemanda(this,'${co.cliente_id}','${obId}')" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();this.blur()}" style="width:100%;min-height:32px;padding:6px 8px;border-radius:6px;border:1.5px solid #E5E7EB;font-size:12.5px;line-height:1.4;resize:none;overflow:hidden;font-family:inherit">${escAttr(obsPorCliente[co.cliente_id])}</textarea>
                 <div class="so-impressao">${escAttr(obsPorCliente[co.cliente_id])||'—'}</div>
               </td>
               ${etapas.map(e => { const na = etapaNaSet.has(co.cliente_id + '-' + e.id); const ok = !na && etapaFeitaSet.has(co.cliente_id + '-' + e.id); return `<td class="etapa-cel" data-na="${na?1:0}" style="text-align:center">${celulaEtapaHTML(co.cliente_id, obId, e.id, ok, na)}</td>`; }).join('')}
-              <td><span class="badge ${feito?'badge-success':'badge-warning'}">${feito?'Concluído':'Pendente'}</span></td>
+              <td class="status-cel">${badgeStatusDemanda(feito, dividida ? momento : '')}</td>
               ${precisaNf ? `<td>
                 ${notasCliente.length <= 1 ? `
                 <div class="no-print" style="display:flex;gap:4px;align-items:center">
@@ -1488,9 +1561,50 @@ async function verDemanda(obId, obNome) {
       </div>
     </div>`;
   document.querySelectorAll('.obs-demanda-input').forEach(ajustarAlturaObs);
+  if (dividida) filtrarMomento(window._filtroMomento.valor);
   atualizarAvisoEtapas();
   fixarCabecalhoDemanda();
   if (!window._fixarCabecalhoOuvindo) { window.addEventListener('resize', fixarCabecalhoDemanda); window._fixarCabecalhoOuvindo = true; }
+}
+
+function badgeStatusDemanda(feito, momento) {
+  if (feito) return '<span class="badge badge-success">Concluído</span>';
+  if (momento === 'final' && window._finalAindaNaoChegou) return `<span class="badge badge-info" title="Esta empresa emite no final do mês: ainda não está atrasada">Aguarda dia ${window._diaFinalTarefa}</span>`;
+  return '<span class="badge badge-warning">Pendente</span>';
+}
+
+// Marcador fixo da empresa (vale todos os meses). Clicar de novo no marcado desmarca.
+async function salvarMomentoDemanda(botao, clienteId, obId) {
+  const tr = botao.closest('tr');
+  const novo = tr.dataset.momento === botao.dataset.valor ? '' : botao.dataset.valor;
+  const res = await api(`cliente_obrigacoes?cliente_id=eq.${clienteId}&obrigacao_id=eq.${obId}`, 'PATCH', { momento: novo || null });
+  if (!Array.isArray(res) || res.length === 0) { toast('Não consegui salvar o marcador.', 'error'); return; }
+  tr.dataset.momento = novo;
+  tr.querySelectorAll('.btn-momento').forEach(b => {
+    const ativo = b.dataset.valor === novo;
+    b.classList.toggle('btn-navy', ativo);
+    b.textContent = (ativo ? '✓ ' : '') + (b.dataset.valor === 'final' ? 'Final do mês' : 'Início do mês');
+  });
+  tr.querySelector('.status-cel').innerHTML = badgeStatusDemanda(tr.dataset.feito === '1', novo);
+  atualizarContagemMomento();
+  toast(novo ? `Salvo: ${novo === 'final' ? 'final' : 'início'} do mês (vale todos os meses).` : 'Marcador removido.', 'success');
+}
+
+function atualizarContagemMomento() {
+  const linhas = [...document.querySelectorAll('tr[data-momento]')];
+  document.querySelectorAll('#filtro-momento button').forEach(b => {
+    const v = b.dataset.momento;
+    const n = linhas.filter(tr => !v || (v === 'definir' ? !tr.dataset.momento : tr.dataset.momento === v)).length;
+    b.textContent = `${b.dataset.rotulo} (${n})`;
+    b.classList.toggle('btn-navy', window._filtroMomento.valor === v);
+    if (v === 'definir') b.style.display = n || window._filtroMomento.valor === v ? '' : 'none';
+  });
+}
+
+function filtrarMomento(valor) {
+  window._filtroMomento.valor = valor;
+  atualizarContagemMomento();
+  filtrarEmpresasDemanda();
 }
 
 // Congela o título da tarefa (com botões e progresso) e os nomes das colunas ao rolar a lista de empresas.
@@ -1709,10 +1823,14 @@ function linhasDemandaVisiveis() {
 }
 
 function filtrarEmpresasDemanda() {
-  const termo = document.getElementById('busca-demanda-empresa').value.trim().toLowerCase();
+  const termo = (document.getElementById('busca-demanda-empresa')?.value || '').trim().toLowerCase();
+  const filtro = document.getElementById('filtro-momento') ? window._filtroMomento.valor : '';
   document.querySelectorAll('.sel-demanda').forEach(c => {
     const tr = c.closest('tr');
-    tr.style.display = tr.children[1].textContent.toLowerCase().includes(termo) ? '' : 'none';
+    const doGrupo = !filtro || (filtro === 'definir' ? !tr.dataset.momento : tr.dataset.momento === filtro);
+    tr.style.display = doGrupo && tr.children[1].textContent.toLowerCase().includes(termo) ? '' : 'none';
+    // Empresa escondida pelo filtro não fica marcada (evita dar baixa em quem não está na tela).
+    if (!doGrupo) c.checked = false;
   });
   atualizarBarraDemanda();
 }
@@ -1847,7 +1965,7 @@ async function abrirLembreteObrig(obId, obNome) {
   const vinculos = await api(`cliente_obrigacoes?obrigacao_id=eq.${obId}&select=cliente_id,clientes(id,razao_social,telefone)`);
   const demandas = await api(`demandas?obrigacao_id=eq.${obId}&mes=eq.${mesSel}&ano=eq.${anoSel}&feito=eq.true&select=cliente_id`);
   const feitoSet = new Set(demandas.map(d => d.cliente_id));
-  const clientes = vinculos.filter(v => v.clientes).map(v => ({ id: v.clientes.id, razao_social: v.clientes.razao_social, telefone: v.clientes.telefone, feito: feitoSet.has(v.clientes.id) }))
+  const clientes = (await vinculosDasTarefas(vinculos, v => feitoSet.has(v.cliente_id))).filter(v => v.clientes).map(v => ({ id: v.clientes.id, razao_social: v.clientes.razao_social, telefone: v.clientes.telefone, feito: feitoSet.has(v.clientes.id) }))
     .sort((a,b) => (a.razao_social||'').localeCompare(b.razao_social||''));
   window._lembrete = { obId, obNome, clientes, imgBlob: null };
   let imgUrl = null;
@@ -2258,6 +2376,7 @@ async function pagLotes() {
           <select id="mover-para-mes" style="height:36px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">${meses.map((m,i)=>`<option value="${i}" ${i===(mesSel===0?11:mesSel-1)?'selected':''}>${m}</option>`).join('')}</select>
           <input id="mover-para-ano" type="number" value="${mesSel===0?anoSel-1:anoSel}" style="height:36px;width:80px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
           <button class="btn" id="btn-ver-mover" onclick="prepararMoverMes()"><i class="ti ti-arrows-exchange"></i> Ver o que será movido</button>
+          <button class="btn" onclick="resumoMesArquivos()"><i class="ti ti-list-details"></i> O que há no mês de origem?</button>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px;color:#6B7280">
           <label>Só o que foi anexado a partir do dia <small>(opcional)</small>:</label>
@@ -2278,42 +2397,86 @@ async function prepararMoverMes() {
   if (deMes === paraMes && deAno === paraAno) { area.innerHTML = '<div style="color:var(--danger);font-size:13px">O mês de origem e o de destino são o mesmo.</div>'; return; }
   area.innerHTML = '<div style="color:#9CA3AF">Procurando...</div>';
   let docs = await api(`documentos?tipo=eq.${tipo}&mes=eq.${deMes}&ano=eq.${deAno}&select=id,cliente_id,nome_arquivo,created_at,subpasta`);
-  docs = Array.isArray(docs) ? docs.filter(d => !d.subpasta && (!desde || (d.created_at || '').slice(0, 10) >= desde)) : [];
+  docs = Array.isArray(docs) ? docs.filter(d => !d.subpasta) : [];
   const rotuloPasta = { guias: 'Guias de impostos', nf: 'Notas fiscais', situacao: 'Situação fiscal' }[tipo];
-  if (!docs.length) { area.innerHTML = `<div style="font-size:13px;color:#6B7280">Nenhum arquivo de "${rotuloPasta}" em ${meses[deMes]}/${deAno}${desde ? ' a partir dessa data' : ''}.</div>`; return; }
+  const candidatos = docs.filter(d => !desde || (d.created_at || '').slice(0, 10) >= desde);
+  if (!candidatos.length) { area.innerHTML = `<div style="font-size:13px;color:#6B7280">Nenhum arquivo de "${rotuloPasta}" em ${meses[deMes]}/${deAno}${desde ? ' a partir dessa data' : ''}.</div>`; return; }
   const clientes = await api('clientes?select=id,razao_social');
   const nome = {}; (Array.isArray(clientes) ? clientes : []).forEach(c => { nome[c.id] = c.razao_social; });
+  window._moverMes = { docsTodos: docs, tipo, deMes, deAno, paraMes, paraAno };
   const porCliente = {};
-  docs.forEach(d => { porCliente[d.cliente_id] = (porCliente[d.cliente_id] || 0) + 1; });
-  window._moverMes = { ids: docs.map(d => d.id), tipo, deMes, deAno, paraMes, paraAno, clientes: Object.keys(porCliente) };
-  const linhas = Object.entries(porCliente).sort((a, b) => (nome[a[0]] || '').localeCompare(nome[b[0]] || '', 'pt-BR')).map(([id, n]) => `<tr><td>${escaparTexto(nome[id] || '—')}</td><td style="text-align:center">${n}</td></tr>`).join('');
+  candidatos.forEach(d => { (porCliente[d.cliente_id] = porCliente[d.cliente_id] || []).push(d); });
+  const linhas = Object.entries(porCliente).sort((x, y) => (nome[x[0]] || '').localeCompare(nome[y[0]] || '', 'pt-BR')).map(([id, ds]) =>
+    `<tr style="background:#F9FAFB"><td colspan="3" style="font-weight:600">${escaparTexto(nome[id] || '—')}</td></tr>` +
+    ds.sort((x, y) => x.nome_arquivo.localeCompare(y.nome_arquivo)).map(d => `<tr><td style="width:34px"><input type="checkbox" class="mover-chk" value="${d.id}" checked onchange="atualizarContagemMover()"></td><td>${escaparTexto(d.nome_arquivo)}</td><td style="color:#9CA3AF;font-size:12px">${(d.created_at || '').slice(0, 10).split('-').reverse().join('/')}</td></tr>`).join('')).join('');
   area.innerHTML = `
-    <div style="font-size:13px;margin-bottom:8px"><strong>${docs.length} arquivo(s)</strong> de <strong>${rotuloPasta}</strong>, de ${Object.keys(porCliente).length} cliente(s), sairão de <strong>${meses[deMes]}/${deAno}</strong> e irão para <strong>${meses[paraMes]}/${paraAno}</strong>.</div>
-    <div style="max-height:240px;overflow-y:auto;margin-bottom:12px"><table class="table"><thead><tr><th>Cliente</th><th style="text-align:center">Arquivos</th></tr></thead><tbody>${linhas}</tbody></table></div>
-    ${tipo === 'guias' ? '<label style="display:flex;gap:6px;align-items:center;font-size:13px;color:#4B5563;margin-bottom:12px;cursor:pointer"><input type="checkbox" id="mover-envios" checked> Levar junto a marca de "guia enviada" desses clientes (marque só se está movendo todas as guias do mês)</label>' : ''}
-    <button class="btn btn-navy" id="btn-confirmar-mover" onclick="executarMoverMes()"><i class="ti ti-arrows-exchange"></i> Mover ${docs.length} arquivo(s) para ${meses[paraMes]}/${paraAno}</button>`;
+    <div style="font-size:13px;margin-bottom:8px">Arquivos de <strong>${rotuloPasta}</strong> em <strong>${meses[deMes]}/${deAno}</strong>, que irão para <strong>${meses[paraMes]}/${paraAno}</strong>. <strong>Desmarque</strong> os que não devem ir (ex.: parcelamento que vence no mês de origem).</div>
+    <div style="margin-bottom:6px;font-size:12px"><a href="#" onclick="document.querySelectorAll('.mover-chk').forEach(c=>c.checked=true);atualizarContagemMover();return false">Marcar todos</a> · <a href="#" onclick="document.querySelectorAll('.mover-chk').forEach(c=>c.checked=false);atualizarContagemMover();return false">Desmarcar todos</a></div>
+    <div style="max-height:320px;overflow-y:auto;margin-bottom:12px"><table class="table"><tbody>${linhas}</tbody></table></div>
+    ${tipo === 'guias' ? '<label style="display:flex;gap:6px;align-items:center;font-size:13px;color:#4B5563;margin-bottom:12px;cursor:pointer"><input type="checkbox" id="mover-envios" checked> Levar junto a marca de "guia enviada" dos clientes que ficarem sem nenhuma guia no mês de origem</label>' : ''}
+    <button class="btn btn-navy" id="btn-confirmar-mover" onclick="executarMoverMes()"></button>`;
+  atualizarContagemMover();
+}
+
+// Resumo do mês de origem: quantos arquivos há em cada pasta (e, nas notas fiscais, quantas notas, declarações e XML).
+async function resumoMesArquivos() {
+  const area = document.getElementById('area-mover');
+  const mes = +document.getElementById('mover-de-mes').value, ano = +document.getElementById('mover-de-ano').value;
+  area.innerHTML = '<div style="color:#9CA3AF">Contando...</div>';
+  let docs = await api(`documentos?mes=eq.${mes}&ano=eq.${ano}&select=tipo,nome_arquivo,cliente_id,subpasta`);
+  docs = Array.isArray(docs) ? docs.filter(d => !d.subpasta) : [];
+  const rotulos = { guias: 'Guias de impostos', nf: 'Notas fiscais', situacao: 'Situação fiscal' };
+  const porTipo = {};
+  docs.forEach(d => { (porTipo[d.tipo] = porTipo[d.tipo] || []).push(d); });
+  const ext = (d) => (String(d.nome_arquivo || '').split('.').pop() || '').toLowerCase();
+  const detalheNf = (ds) => {
+    const decl = ds.filter(d => ext(d) === 'docx' || /DECLARA/i.test(d.nome_arquivo || '')).length;
+    const xml = ds.filter(d => ext(d) === 'xml').length;
+    const notas = ds.length - decl - xml;
+    return `${notas} nota(s) em PDF · ${decl} declaração(ões) do Simples${xml ? ` · ${xml} XML` : ''}`;
+  };
+  const tipos = Object.keys(porTipo).sort((a, b) => (a === 'nf' ? -1 : b === 'nf' ? 1 : a.localeCompare(b)));
+  const linhas = tipos.map(t => `<tr><td style="font-weight:500">${rotulos[t] || 'Outra pasta (' + escaparTexto(t) + ')'}</td><td style="text-align:center">${porTipo[t].length}</td><td style="color:#6B7280;font-size:12px">${t === 'nf' ? detalheNf(porTipo[t]) : ''}</td></tr>`).join('');
+  const fora = tipos.filter(t => t !== 'nf');
+  const conclusao = !docs.length ? `<div style="color:#6B7280;font-size:13px">Não há nenhum arquivo em ${meses[mes]}/${ano}.</div>`
+    : (fora.length === 0 ? `<div style="color:var(--success);font-size:13px"><i class="ti ti-circle-check"></i> Em ${meses[mes]}/${ano} há <strong>só notas fiscais e declarações</strong>.</div>`
+      : `<div style="color:var(--danger);font-size:13px"><i class="ti ti-alert-triangle"></i> Em ${meses[mes]}/${ano} há também arquivos de: <strong>${fora.map(t => rotulos[t] || t).join(', ')}</strong>.</div>`);
+  area.innerHTML = `<div style="font-size:13px;margin-bottom:8px">O que há em <strong>${meses[mes]}/${ano}</strong> (${docs.length} arquivo(s) no total):</div>
+    ${docs.length ? `<table class="table" style="margin-bottom:10px"><thead><tr><th>Pasta</th><th style="text-align:center">Arquivos</th><th></th></tr></thead><tbody>${linhas}</tbody></table>` : ''}${conclusao}`;
+}
+
+function atualizarContagemMover() {
+  const m = window._moverMes; const btn = document.getElementById('btn-confirmar-mover');
+  if (!m || !btn) return;
+  const n = document.querySelectorAll('.mover-chk:checked').length;
+  btn.disabled = n === 0;
+  btn.innerHTML = `<i class="ti ti-arrows-exchange"></i> Mover ${n} arquivo(s) para ${meses[m.paraMes]}/${m.paraAno}`;
 }
 
 async function executarMoverMes() {
   const m = window._moverMes;
-  if (!m || !m.ids.length) return;
-  if (!confirm(`Mover ${m.ids.length} arquivo(s) de ${meses[m.deMes]}/${m.deAno} para ${meses[m.paraMes]}/${m.paraAno}?`)) return;
+  const ids = Array.from(document.querySelectorAll('.mover-chk:checked')).map(c => c.value);
+  if (!m || !ids.length) return;
+  if (!confirm(`Mover ${ids.length} arquivo(s) de ${meses[m.deMes]}/${m.deAno} para ${meses[m.paraMes]}/${m.paraAno}?`)) return;
   const btn = document.getElementById('btn-confirmar-mover');
   btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader"></i> Movendo...';
   let movidos = 0, falhas = 0;
-  for (let i = 0; i < m.ids.length; i += 50) {
-    const lote = m.ids.slice(i, i + 50);
+  for (let i = 0; i < ids.length; i += 50) {
+    const lote = ids.slice(i, i + 50);
     const r = await api(`documentos?id=in.(${lote.join(',')})`, 'PATCH', { mes: m.paraMes, ano: m.paraAno });
     if (Array.isArray(r)) movidos += r.length; else falhas += lote.length;
   }
-  // Marca "guia enviada": acompanha as guias (se já existir no mês de destino, só tira a duplicada).
+  // Marca "guia enviada": só dos clientes que ficaram sem nenhuma guia no mês de origem (se já existir no destino, só tira a duplicada).
   let marcas = 0;
   const levar = document.getElementById('mover-envios');
   if (m.tipo === 'guias' && levar && levar.checked) {
+    const movidosSet = new Set(ids);
+    const comSobra = new Set(m.docsTodos.filter(d => !movidosSet.has(d.id)).map(d => d.cliente_id));
+    const clientesMovidos = [...new Set(m.docsTodos.filter(d => movidosSet.has(d.id)).map(d => d.cliente_id))].filter(c => !comSobra.has(c));
     const envios = await api(`envios_guias?mes=eq.${m.deMes}&ano=eq.${m.deAno}&select=id,cliente_id`);
     const destino = await api(`envios_guias?mes=eq.${m.paraMes}&ano=eq.${m.paraAno}&select=cliente_id`);
     const jaNoDestino = new Set((Array.isArray(destino) ? destino : []).map(e => e.cliente_id));
-    for (const e of (Array.isArray(envios) ? envios : []).filter(e => m.clientes.includes(e.cliente_id))) {
+    for (const e of (Array.isArray(envios) ? envios : []).filter(e => clientesMovidos.includes(e.cliente_id))) {
       if (jaNoDestino.has(e.cliente_id)) await api(`envios_guias?id=eq.${e.id}`, 'DELETE');
       else await api(`envios_guias?id=eq.${e.id}`, 'PATCH', { mes: m.paraMes, ano: m.paraAno });
       marcas++;
@@ -2926,7 +3089,8 @@ async function montarNotaLote(item) {
   item.mesComp = base.mes; item.anoComp = base.ano;
   // Tarefa: emitida do dia 1 ao 7 = "primeira semana"; depois = "última semana".
   const primeira = !!nota?.emissao && nota.emissao.dia <= 7;
-  const tarefa = (window._tarefasNf || []).find(t => primeira ? /PRIMEIRA/i.test(t.nome) : /[UÚ]LTIMA/i.test(t.nome)) || (window._tarefasNf || [])[0];
+  // Com a tarefa única de emissão (dividida em início/final), é sempre ela.
+  const tarefa = (window._tarefasNf || []).find(t => t.prazo_final) || (window._tarefasNf || []).find(t => primeira ? /PRIMEIRA/i.test(t.nome) : /[UÚ]LTIMA/i.test(t.nome)) || (window._tarefasNf || [])[0];
   item.obrigId = tarefa ? tarefa.id : '';
   // PDF com texto em que o comprador não foi achado: tenta ler a imagem da página (o texto às vezes sai fora de ordem).
   if (!item.xmlNota && !item.viaOCR && item.nota && !item.nota.tomador) {
@@ -2950,7 +3114,7 @@ async function processarLote() {
   const andamento = (msg) => { resultado.innerHTML = `<div style="text-align:center;padding:20px;color:#9CA3AF"><i class="ti ti-loader"></i> ${msg}</div>`; };
   andamento('Lendo arquivos e identificando clientes...');
   const clientes = await api('clientes?select=id,razao_social,nome_fantasia,cnpj,logradouro,numero_endereco,complemento,bairro,cep,municipio,uf&order=razao_social');
-  const tarefasNf = await api('obrigacoes?precisa_nf=eq.true&select=id,nome&order=prazo');
+  const tarefasNf = await api('obrigacoes?precisa_nf=eq.true&select=*&order=prazo');
   window._tarefasNf = Array.isArray(tarefasNf) ? tarefasNf : [];
   window._loteClientes = clientes;
   window._loteArquivos = [];
@@ -5638,9 +5802,10 @@ async function pagRelatorios() {
 
 async function renderRelatorioGeral() {
   const clientes = await api('clientes?select=id,razao_social,status&order=razao_social');
-  const clienteObs = await api('cliente_obrigacoes?select=cliente_id,obrigacao_id');
+  let clienteObs = await api('cliente_obrigacoes?select=cliente_id,obrigacao_id');
   const demandasFeitas = await api(`demandas?mes=eq.${mesSel}&ano=eq.${anoSel}&feito=eq.true&select=cliente_id,obrigacao_id`);
   const feitoSet = new Set(demandasFeitas.map(d => d.cliente_id+'-'+d.obrigacao_id));
+  clienteObs = await vinculosDasTarefas(clienteObs, v => feitoSet.has(v.cliente_id+'-'+v.obrigacao_id));
   const totalDemandas = clienteObs.length;
   const totalFeitas = clienteObs.filter(co => feitoSet.has(co.cliente_id+'-'+co.obrigacao_id)).length;
   const pctGeral = totalDemandas > 0 ? Math.round(totalFeitas/totalDemandas*100) : 0;
@@ -5702,9 +5867,10 @@ async function renderRelatorioPorDemandaLista() {
   const lista = document.getElementById('rel-obrig-lista');
   if (!relatorioObrigId) { lista.innerHTML = ''; return; }
   lista.innerHTML = '<div style="text-align:center;padding:24px;color:#9CA3AF">Carregando...</div>';
-  const clienteObs = await api(`cliente_obrigacoes?obrigacao_id=eq.${relatorioObrigId}&select=cliente_id,clientes(id,razao_social,status)`);
+  let clienteObs = await api(`cliente_obrigacoes?obrigacao_id=eq.${relatorioObrigId}&select=cliente_id,clientes(id,razao_social,status)`);
   const demandas = await api(`demandas?obrigacao_id=eq.${relatorioObrigId}&mes=eq.${mesSel}&ano=eq.${anoSel}`);
   const feitosIds = demandas.filter(d=>d.feito).map(d=>d.cliente_id);
+  clienteObs = await vinculosDasTarefas(clienteObs, v => feitosIds.includes(v.cliente_id));
   const total = clienteObs.length;
   const feitos = feitosIds.length;
   const pct = total > 0 ? Math.round(feitos/total*100) : 0;
@@ -5731,17 +5897,18 @@ async function renderRelatorioPorDemandaLista() {
 }
 
 async function renderRelatorioPeriodo() {
-  const obrigacoes = await api('obrigacoes?select=id,nome,prazo');
-  const clienteObs = await api('cliente_obrigacoes?select=cliente_id,obrigacao_id,clientes(razao_social)');
+  const obrigacoes = await api('obrigacoes?select=*');
+  let clienteObs = await api('cliente_obrigacoes?select=*,clientes(razao_social)');
   const demandasFeitas = await api(`demandas?mes=eq.${mesSel}&ano=eq.${anoSel}&feito=eq.true&select=cliente_id,obrigacao_id`);
   const feitoSet = new Set(demandasFeitas.map(d => d.cliente_id+'-'+d.obrigacao_id));
+  clienteObs = await vinculosDasTarefas(clienteObs, v => feitoSet.has(v.cliente_id+'-'+v.obrigacao_id));
   const obMap = {};
   obrigacoes.forEach(ob => obMap[ob.id] = ob);
   const hoje = new Date();
   const linhas = clienteObs.map(co => {
     const ob = obMap[co.obrigacao_id];
     if (!ob) return null;
-    const dia = parseInt(ob.prazo) || 1;
+    const dia = parseInt(co.momento === 'final' && ob.prazo_final ? ob.prazo_final : ob.prazo) || 1;
     const venc = new Date(anoSel, mesSel, dia);
     const feito = feitoSet.has(co.cliente_id+'-'+co.obrigacao_id);
     const status = feito ? 'Concluída' : (venc < hoje ? 'Vencida' : 'A vencer');

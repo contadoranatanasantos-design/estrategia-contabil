@@ -2323,6 +2323,14 @@ async function pagLotes() {
       </div>
     </div>
     <div class="card">
+      <div class="card-header"><div class="card-title">Documentos de constituição das empresas (pacote)</div></div>
+      <div class="card-body">
+        <div style="font-size:13px;color:#4B5563;margin-bottom:12px">Escolha o arquivo <strong>.zip</strong> do pacote de documentos (cartão CNPJ, inscrições, contrato etc.). Você vê a lista antes, e só depois confirma. Cada arquivo vai para a empresa pelo <strong>CNPJ</strong>, na pasta <strong>SOCIETARIO → Documentos de Constituição</strong>. O que já estiver lá não é repetido.</div>
+        <input type="file" id="pacote-docs" accept=".zip,application/zip" onchange="lerPacoteDocs()">
+        <div id="pacote-docs-area" style="margin-top:12px"></div>
+      </div>
+    </div>
+    <div class="card">
       <div class="card-header"><div class="card-title">Guias do mês — todos os clientes</div></div>
       <div class="card-body">
         <div style="font-size:13px;color:#4B5563;margin-bottom:12px">Baixa as guias de impostos (pasta "Apuração / Guias") de <strong>todos os clientes</strong> que têm arquivo em ${meses[mesSel]}/${anoSel}, já organizadas em um .zip com uma pasta por cliente — pronto pra abrir e anexar no WhatsApp, sem misturar nada.</div>
@@ -2385,6 +2393,110 @@ async function pagLotes() {
         <div id="area-mover" style="margin-top:12px"></div>
       </div>
     </div>`;
+}
+
+// Pacote de documentos de constituição: um .zip com os arquivos e um manifest.json dizendo de qual CNPJ é cada um.
+const SUBPASTA_CONSTITUICAO = 'Documentos de Constituição';
+
+async function lerPacoteDocs() {
+  const area = document.getElementById('pacote-docs-area');
+  const arquivo = document.getElementById('pacote-docs').files[0];
+  window._pacoteDocs = null;
+  if (!arquivo) { area.innerHTML = ''; return; }
+  area.innerHTML = '<div style="color:#9CA3AF">Abrindo o pacote...</div>';
+  const erro = msg => { area.innerHTML = `<div style="color:var(--danger);font-size:13px"><i class="ti ti-alert-triangle"></i> ${msg}</div>`; };
+  let zip, manifesto;
+  try {
+    zip = await JSZip.loadAsync(arquivo);
+    manifesto = JSON.parse(await zip.file('manifest.json').async('string'));
+  } catch (e) { erro('Este arquivo não é um pacote de documentos (não achei a lista dentro dele).'); return; }
+  const clientes = await api('clientes?select=id,razao_social,cnpj,status');
+  const existentes = await api(`documentos?tipo=eq.societario&subpasta=eq.${encodeURIComponent(SUBPASTA_CONSTITUICAO)}&select=cliente_id,nome_arquivo`);
+  if (!Array.isArray(clientes) || !Array.isArray(existentes)) { erro('Não consegui ler os dados do sistema. Saia, entre de novo e tente outra vez.'); return; }
+  const soDigitos = s => String(s || '').replace(/\D/g, '');
+  const porCnpj = {};
+  clientes.forEach(c => {
+    const k = soDigitos(c.cnpj);
+    if (k && (!porCnpj[k] || (c.status || 'Ativo') === 'Ativo')) porCnpj[k] = c;
+  });
+  const jaTem = new Set(existentes.map(d => d.cliente_id + '|' + d.nome_arquivo));
+  const itens = [], semCadastro = {};
+  let repetidos = 0;
+  (manifesto.itens || []).forEach(it => {
+    const cl = porCnpj[soDigitos(it.cnpj)];
+    if (!cl) { semCadastro[it.pasta] = it; return; }
+    if (jaTem.has(cl.id + '|' + it.nome)) { repetidos++; return; }
+    itens.push({ ...it, clienteId: cl.id, razao: cl.razao_social, status: cl.status || 'Ativo' });
+  });
+  itens.sort((a, b) => a.razao.localeCompare(b.razao, 'pt-BR'));
+  window._pacoteDocs = { zip, itens };
+
+  const grupos = {};
+  itens.forEach((it, i) => { (grupos[it.clienteId] = grupos[it.clienteId] || []).push(i); });
+  const linhas = Object.values(grupos).map(indices => {
+    const g = itens[indices[0]];
+    const situacao = g.status !== 'Ativo' ? ` <span class="badge badge-warning">${escaparTexto(g.status)}</span>` : '';
+    return `<tr style="background:#F9FAFB"><td colspan="2" style="font-weight:600">${escaparTexto(g.razao)}${situacao} <span style="font-weight:400;color:#9CA3AF;font-size:12px">pasta no Drive: ${escaparTexto(g.pasta)}</span></td></tr>` +
+      indices.map(i => {
+        const it = itens[i];
+        return `<tr><td style="width:34px"><input type="checkbox" class="pacote-chk" data-i="${i}" ${it.confirmado ? 'checked' : ''} onchange="atualizarContagemPacote()"></td><td>${escaparTexto(it.nome)}${it.confirmado ? '' : ' <span style="color:var(--danger);font-size:12px">⚠ não confirmado: confira na pasta do Drive antes de marcar</span>'}<div style="color:#9CA3AF;font-size:11px">${escaparTexto(it.origem || '')}</div></td></tr>`;
+      }).join('');
+  }).join('');
+  const faltam = Object.values(semCadastro).sort((a, b) => a.pasta.localeCompare(b.pasta, 'pt-BR'));
+  area.innerHTML = `
+    <div style="font-size:13px;margin-bottom:8px"><strong>${itens.length} arquivo(s)</strong> de <strong>${Object.keys(grupos).length} empresa(s)</strong> para anexar.${repetidos ? ` ${repetidos} já estão no sistema e ficam como estão.` : ''}</div>
+    ${faltam.length ? `<div style="font-size:13px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:10px 12px;margin-bottom:10px"><strong>${faltam.length} empresa(s) sem cadastro com esse CNPJ.</strong> Cadastre (ou preencha o CNPJ no cadastro) e escolha o pacote de novo:<ul style="margin:6px 0 0 18px">${faltam.map(f => `<li>${escaparTexto(f.pasta)} — ${escaparTexto(f.empresa || '')} — CNPJ ${escaparTexto(f.cnpj_formatado || f.cnpj)}</li>`).join('')}</ul></div>` : ''}
+    ${itens.length ? `<div style="margin-bottom:6px;font-size:12px"><a href="#" onclick="document.querySelectorAll('.pacote-chk').forEach(c=>c.checked=true);atualizarContagemPacote();return false">Marcar todos</a> · <a href="#" onclick="document.querySelectorAll('.pacote-chk').forEach(c=>c.checked=false);atualizarContagemPacote();return false">Desmarcar todos</a></div>
+    <div style="max-height:360px;overflow-y:auto;margin-bottom:12px"><table class="table"><tbody>${linhas}</tbody></table></div>
+    <button class="btn btn-navy" id="btn-anexar-pacote" onclick="anexarPacoteDocs()"></button>` : ''}
+    <div id="pacote-docs-fim" style="margin-top:10px;font-size:13px"></div>`;
+  atualizarContagemPacote();
+}
+
+function atualizarContagemPacote() {
+  const btn = document.getElementById('btn-anexar-pacote');
+  if (!btn) return;
+  const n = document.querySelectorAll('.pacote-chk:checked').length;
+  btn.disabled = n === 0;
+  btn.innerHTML = `<i class="ti ti-upload"></i> Anexar ${n} arquivo(s)`;
+}
+
+async function anexarPacoteDocs() {
+  const p = window._pacoteDocs;
+  const marcados = Array.from(document.querySelectorAll('.pacote-chk:checked')).map(c => p.itens[+c.dataset.i]);
+  if (!p || !marcados.length) return;
+  if (!confirm(`Anexar ${marcados.length} arquivo(s) nas empresas? Deixe esta página aberta até terminar.`)) return;
+  const btn = document.getElementById('btn-anexar-pacote');
+  btn.disabled = true;
+  document.getElementById('pacote-docs').disabled = true;
+  document.querySelectorAll('.pacote-chk').forEach(c => { c.disabled = true; });
+  const mimes = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+  let ok = 0, duplicados = 0;
+  const falhas = [];
+  for (let i = 0; i < marcados.length; i++) {
+    const it = marcados[i];
+    btn.innerHTML = `<i class="ti ti-loader"></i> Enviando ${i + 1}/${marcados.length}...`;
+    try {
+      if (await documentoJaExiste(it.clienteId, 'societario', SUBPASTA_CONSTITUICAO, it.nome)) { duplicados++; continue; }
+      const tipoMime = mimes[it.nome.split('.').pop().toLowerCase()] || 'application/octet-stream';
+      const conteudo = new Blob([await p.zip.file(it.entrada).async('arraybuffer')], { type: tipoMime });
+      const caminho = `${it.clienteId}/societario/${sanitizarNomeArquivo(SUBPASTA_CONSTITUICAO)}/${Date.now()}-${i}-${sanitizarNomeArquivo(it.nome)}`;
+      const r = await storageFetch(`/object/documentos/${caminho}`, { method: 'POST', headers: { 'Content-Type': tipoMime }, body: conteudo });
+      if (!r.ok) throw new Error('envio do arquivo');
+      const reg = await api('documentos', 'POST', { cliente_id: it.clienteId, mes: mesSel, ano: anoSel, nome_arquivo: it.nome, tipo: 'societario', subpasta: SUBPASTA_CONSTITUICAO, storage_path: caminho });
+      if (!Array.isArray(reg) || !reg.length) {
+        await storageFetch(`/object/documentos/${caminho}`, { method: 'DELETE' });
+        throw new Error('registro no banco');
+      }
+      ok++;
+    } catch (e) { falhas.push(`${it.razao} — ${it.nome}`); }
+  }
+  btn.innerHTML = '<i class="ti ti-check"></i> Concluído';
+  document.getElementById('pacote-docs').disabled = false;
+  document.getElementById('pacote-docs-fim').innerHTML =
+    `<div style="color:var(--success)"><i class="ti ti-circle-check"></i> ${ok} arquivo(s) anexado(s).${duplicados ? ` ${duplicados} já estavam lá.` : ''}</div>` +
+    (falhas.length ? `<div style="color:var(--danger);margin-top:6px">${falhas.length} não foram. Escolha o pacote de novo para tentar só os que faltam:<ul style="margin:4px 0 0 18px">${falhas.map(f => `<li>${escaparTexto(f)}</li>`).join('')}</ul></div>` : '');
+  toast(falhas.length ? `${ok} anexado(s), ${falhas.length} com falha.` : `${ok} arquivo(s) anexado(s)!`, falhas.length ? 'error' : 'success');
 }
 
 // Corrigir o mês dos arquivos: mostra o que seria movido e, confirmado, troca o mês/ano dos documentos (e a marca "guia enviada").

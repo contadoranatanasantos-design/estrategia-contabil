@@ -30,6 +30,11 @@
     .logo-area img { width: 140px; }
     .nav { padding: 16px 12px; flex: 1; overflow-y: auto; }
     .nav-section { font-size: 11px; color: rgba(255,255,255,0.35); text-transform: uppercase; letter-spacing: 1px; padding: 14px 12px 6px; }
+    .nav-section[data-grupo] { cursor: pointer; display: flex; align-items: center; justify-content: space-between; user-select: none; }
+    .nav-section[data-grupo]:hover { color: rgba(255,255,255,0.7); }
+    .nav-section[data-grupo] i { font-size: 13px; transition: transform 0.15s; }
+    .nav-section.fechado i { transform: rotate(-90deg); }
+    .nav-grupo.fechado { display: none; }
     .nav-item { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: var(--radius); cursor: pointer; font-size: 14.5px; color: rgba(255,255,255,0.7); margin-bottom: 3px; transition: all 0.15s; }
     .nav-item i { font-size: 17px; }
     .nav-item:hover { background: rgba(255,255,255,0.08); color: #fff; }
@@ -136,28 +141,42 @@
   <div class="sidebar">
     <div class="logo-area"><img src="logo-branco.png" alt="Estratégia Contábil"></div>
     <nav class="nav">
-      <div class="nav-section">Principal</div>
+      <!-- Menu em grupos (teste de 03/12/2026). Clique no nome do grupo para fechar/abrir; o sistema lembra. -->
+      <div class="nav-section" data-grupo="principal" onclick="alternarGrupoMenu('principal')">Principal <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-grupo" data-grupo="principal">
       <div class="nav-item active" onclick="ir('dashboard',this)"><i class="ti ti-layout-dashboard"></i> Dashboard</div>
       <div class="nav-item" onclick="ir('clientes',this)"><i class="ti ti-users"></i> Carteira de Clientes</div>
-      <div class="nav-section">Operacional</div>
-      <div class="nav-item" onclick="ir('demandas',this)"><i class="ti ti-checkbox"></i> Gestão de Tarefas</div>
       <div class="nav-item" onclick="ir('solicitacoes',this)"><i class="ti ti-message-2-check"></i> Solicitações</div>
-      <div class="nav-item" onclick="ir('legalizacao',this)"><i class="ti ti-file-certificate"></i> Legalização</div>
-      <div class="nav-item" onclick="ir('empresas',this)"><i class="ti ti-building"></i> Gestão Documental</div>
+      </div>
+      <div class="nav-section" data-grupo="rotina" onclick="alternarGrupoMenu('rotina')">Rotina do mês <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-grupo" data-grupo="rotina">
+      <div class="nav-item" onclick="ir('demandas',this)"><i class="ti ti-checkbox"></i> Gestão de Tarefas</div>
       <div class="nav-item" onclick="ir('lotes',this)"><i class="ti ti-cloud-upload"></i> Upload e Download</div>
+      <div class="nav-item" onclick="ir('processos',this)"><i class="ti ti-list-check"></i> Processos</div>
+      </div>
+      <div class="nav-section" data-grupo="emissao" onclick="alternarGrupoMenu('emissao')">Emissão de notas <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-grupo" data-grupo="emissao">
       <div class="nav-item" onclick="ir('prints',this)"><i class="ti ti-photo-up"></i> Prints de Comissão</div>
       <div class="nav-item" onclick="ir('nfse',this)"><i class="ti ti-file-invoice"></i> Notas Fiscais</div>
+      </div>
+      <div class="nav-section" data-grupo="documentos" onclick="alternarGrupoMenu('documentos')">Documentos <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-grupo" data-grupo="documentos">
+      <div class="nav-item" onclick="ir('empresas',this)"><i class="ti ti-building"></i> Gestão Documental</div>
       <div class="nav-item" onclick="ir('certificados',this)"><i class="ti ti-certificate"></i> Certificado Digital</div>
-      <div class="nav-item" onclick="ir('processos',this)"><i class="ti ti-list-check"></i> Processos</div>
-      <div class="nav-section">Financeiro</div>
+      <div class="nav-item" onclick="ir('legalizacao',this)"><i class="ti ti-file-certificate"></i> Legalização</div>
+      </div>
+      <div class="nav-section" data-grupo="financeiro" onclick="alternarGrupoMenu('financeiro')">Financeiro <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-grupo" data-grupo="financeiro">
       <div class="nav-item" onclick="ir('receber',this)"><i class="ti ti-trending-up"></i> Receber — Mensais</div>
       <div class="nav-item" onclick="ir('recebleg',this)"><i class="ti ti-file-certificate"></i> Receber — Legalização</div>
       <div class="nav-item" onclick="ir('fatgeral',this)"><i class="ti ti-chart-bar"></i> Faturamento geral</div>
       <div class="nav-item" onclick="ir('pagar',this)"><i class="ti ti-trending-down"></i> Contas a pagar</div>
-      <div class="nav-section">Relatórios</div>
+      </div>
+      <div class="nav-section" data-grupo="sistema" onclick="alternarGrupoMenu('sistema')">Relatórios e sistema <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-grupo" data-grupo="sistema">
       <div class="nav-item" onclick="ir('relatorios',this)"><i class="ti ti-report"></i> Relatórios</div>
-      <div class="nav-section">Sistema</div>
       <div class="nav-item" onclick="ir('configuracoes',this)"><i class="ti ti-settings"></i> Configurações</div>
+      </div>
     </nav>
     <div class="sidebar-footer">
       <div class="user-row">
@@ -318,11 +337,29 @@ document.getElementById('login-senha').onkeydown = e => { if(e.key==='Enter') lo
 
 // NAVEGAÇÃO
 const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', solicitacoes:'Solicitações', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', prints:'Prints de Comissão', nfse:'Notas Fiscais', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
+// Grupos do menu: fechar/abrir com um clique no nome; fica guardado neste computador.
+function gruposMenuFechados() { try { return JSON.parse(localStorage.getItem('menu_grupos_fechados') || '[]'); } catch { return []; } }
+function aplicarGruposMenu() {
+  const fechados = gruposMenuFechados();
+  // O grupo da tela aberta nunca fica escondido.
+  const ativo = document.querySelector('.nav-item.active')?.closest('.nav-grupo')?.dataset.grupo;
+  document.querySelectorAll('[data-grupo]').forEach(x => x.classList.toggle('fechado', fechados.includes(x.dataset.grupo) && x.dataset.grupo !== ativo));
+}
+function alternarGrupoMenu(g) {
+  let f = gruposMenuFechados();
+  const fechado = document.querySelector(`.nav-grupo[data-grupo="${g}"]`)?.classList.contains('fechado');
+  f = fechado ? f.filter(x => x !== g) : [...new Set([...f, g])];
+  localStorage.setItem('menu_grupos_fechados', JSON.stringify(f));
+  document.querySelectorAll(`[data-grupo="${g}"]`).forEach(x => x.classList.toggle('fechado', !fechado));
+}
+document.addEventListener('DOMContentLoaded', aplicarGruposMenu);
+
 function ir(pag, el) {
   if (typeof fecharComoFazer === 'function') fecharComoFazer();
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   if (el) el.classList.add('active');
   else { const ni = document.querySelector(`.nav-item[onclick*="${pag}"]`); if(ni) ni.classList.add('active'); }
+  aplicarGruposMenu();
   document.getElementById('page-title').textContent = titulos[pag] || pag;
   const c = document.getElementById('content');
   c.innerHTML = '<div style="text-align:center;padding:40px;color:#9CA3AF"><i class="ti ti-loader" style="font-size:32px"></i><br>Carregando...</div>';
@@ -5316,6 +5353,7 @@ async function irParaProcesso(processoId) {
   fecharComoFazer();
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   const ni = document.querySelector('.nav-item[onclick*="processos"]'); if (ni) ni.classList.add('active');
+  aplicarGruposMenu();
   document.getElementById('page-title').textContent = titulos.processos;
   await verProcesso(processoId);
 }

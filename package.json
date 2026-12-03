@@ -1,0 +1,11 @@
+{
+  "name": "estrategia-contabil",
+  "private": true,
+  "description": "Sistema Estratégia Contábil. A pasta api/ tem a ponte com a NFS-e Nacional.",
+  "dependencies": {
+    "node-forge": "1.3.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

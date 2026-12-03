@@ -6583,7 +6583,7 @@ async function pagNfse() {
     api('nfse_perfis?select=*'),
     api('obrigacoes?nome=ilike.*EMISS*NOTA*&select=id'),
     api('clientes?select=id,razao_social,cnpj,inscricao_municipal,regime,cnae_codigo,cnae_descricao,municipio,uf,status&order=razao_social'),
-    api('certificados?select=cliente_id,nome_arquivo,data_vencimento')
+    api('certificados?select=id,cliente_id,nome_arquivo,storage_path,data_vencimento')
   ]);
   if (!Array.isArray(modelos) || !Array.isArray(tomadores) || !Array.isArray(perfis)) {
     c.innerHTML = `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-database-off"></i>Falta preparar o banco para esta tela.<br><br>Rode no Supabase (SQL Editor) o arquivo <strong>adicionar_emissao_nfse.sql</strong> e depois volte aqui.</div></div></div>`;
@@ -6712,6 +6712,7 @@ async function abrirPerfilNfse(clienteId) {
         <div style="font-size:11px;color:#6B7280;margin-top:3px">É o número depois da barra em "10.09.01 / 010" na última nota do cliente. Em branco = sem código municipal.</div></div>
     </div>
     <div class="field"><label>Observação (só para o escritório)</label><input id="nfp-obs" value="${escaparTexto(rascunho.observacao)}" oninput="atualizarPerfilNfse()"></div>
+    <div id="nfp-cert"></div>
     <div id="nfp-resumo"></div>
     <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
       <button class="btn" onclick="fecharModal('ov-nfse')">Fechar</button>
@@ -6719,9 +6720,96 @@ async function abrirPerfilNfse(clienteId) {
       <button class="btn btn-success" id="nfp-conferir" onclick="salvarPerfilNfse(true)"><i class="ti ti-circle-check"></i> Perfil conferido</button>
     </div>`;
   document.getElementById('ov-nfse').classList.add('show');
+  renderCertPerfilNfse(false);
   atualizarPerfilNfse();
   if (!rascunho.c_mun) buscarIbgePerfilNfse(true);
   else codigoIbge(cl.municipio, cl.uf).then(m => { if (m && m.codigo === rascunho.c_mun) { window._nfsePerfil.municipioNome = m.nome; atualizarPerfilNfse(); } });
+}
+
+// Atalho: anexar ou renovar o certificado A1 sem sair do perfil (grava na mesma tabela da tela Certificado Digital).
+function renderCertPerfilNfse(aberto) {
+  const box = document.getElementById('nfp-cert');
+  if (!box) return;
+  const clienteId = window._nfsePerfil.cl.id;
+  const cert = window._nfse.certPor[clienteId];
+  const st = NFSE_CERT_ROT[nfseCert(clienteId)];
+  const venc = cert?.data_vencimento ? new Date(cert.data_vencimento + 'T12:00:00').toLocaleDateString('pt-BR') : '—';
+  box.innerHTML = `
+    <div style="border:1px solid #E5E7EB;border-radius:10px;padding:10px 14px;margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <strong style="font-size:13px">Certificado digital</strong>
+        <span class="badge ${st[0]}">${st[1]}</span>
+        <span style="font-size:12px;color:#6B7280">${cert ? `${escaparTexto(cert.nome_arquivo || '')} · vence em ${venc}` : 'nenhum certificado guardado'}</span>
+        ${aberto ? '' : `<button class="btn btn-sm" style="margin-left:auto" onclick="renderCertPerfilNfse(true)"><i class="ti ti-upload"></i> ${cert ? 'Atualizar certificado' : 'Anexar certificado'}</button>`}
+      </div>
+      ${aberto ? `
+      <div style="margin-top:10px">
+        <div class="field"><label>Arquivo do certificado A1 (.pfx ou .p12)</label><input type="file" id="nfp-cert-arquivo" accept=".pfx,.p12"></div>
+        <div class="grid-2" style="gap:10px">
+          <div class="field"><label>Senha do certificado</label><input type="password" id="nfp-cert-senha" autocomplete="new-password" placeholder="${cert ? 'em branco = manter a atual' : 'senha'}"></div>
+          <div class="field"><label>Data de vencimento *</label><input type="date" id="nfp-cert-venc" value="${cert?.data_vencimento || ''}"></div>
+        </div>
+        <div style="font-size:11px;color:#6B7280;margin-bottom:8px">Fica guardado no mesmo lugar da tela Certificado Digital. ${cert ? 'O certificado antigo é substituído só depois que o novo for salvo.' : ''}</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button class="btn btn-sm" onclick="renderCertPerfilNfse(false)">Cancelar</button>
+          <button class="btn btn-sm btn-navy" id="nfp-cert-salvar" onclick="salvarCertPerfilNfse()"><i class="ti ti-device-floppy"></i> Salvar certificado</button>
+        </div>
+      </div>` : ''}
+    </div>`;
+}
+
+async function salvarCertPerfilNfse() {
+  const clienteId = window._nfsePerfil.cl.id;
+  const antigo = window._nfse.certPor[clienteId];
+  const file = document.getElementById('nfp-cert-arquivo').files[0];
+  const senha = document.getElementById('nfp-cert-senha').value;
+  const venc = document.getElementById('nfp-cert-venc').value;
+  if (!file && !antigo) { toast('Escolha o arquivo do certificado.', 'error'); return; }
+  if (file && !/\.(pfx|p12)$/i.test(file.name)) { toast('O certificado A1 é um arquivo .pfx ou .p12.', 'error'); return; }
+  if (file && !senha && !antigo) { toast('Informe a senha do certificado.', 'error'); return; }
+  if (!venc) { toast('Informe a data de vencimento.', 'error'); return; }
+  const btn = document.getElementById('nfp-cert-salvar');
+  btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader"></i> Salvando...';
+  try {
+    let novo;
+    if (file) {
+      // 1) sobe o novo; 2) registra; 3) só então apaga o antigo (assim nunca fica sem nenhum).
+      const path = `${clienteId}/${Date.now()}-${sanitizarNomeArquivo(file.name)}`;
+      const up = await storageFetch(`/object/certificados/${path}`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+      if (!up.ok) throw new Error('upload recusado (' + up.status + ')');
+      const dados = { cliente_id: clienteId, nome_arquivo: file.name, storage_path: path, data_download: new Date().toISOString().split('T')[0], data_vencimento: venc };
+      if (senha) dados.senha = senha;
+      else if (antigo) {
+        const s = await api(`certificados?id=eq.${antigo.id}&select=senha`);
+        dados.senha = Array.isArray(s) && s[0] ? s[0].senha : null;
+      }
+      const reg = await api('certificados', 'POST', dados);
+      if (!Array.isArray(reg) || !reg.length) {
+        await storageFetch(`/object/certificados/${path}`, { method: 'DELETE' });
+        throw new Error('não registrou');
+      }
+      novo = reg[0];
+      if (antigo) {
+        await storageFetch(`/object/certificados/${antigo.storage_path}`, { method: 'DELETE' });
+        await api(`certificados?id=eq.${antigo.id}`, 'DELETE');
+      }
+    } else {
+      const dados = { data_vencimento: venc };
+      if (senha) dados.senha = senha;
+      const reg = await api(`certificados?id=eq.${antigo.id}`, 'PATCH', dados);
+      if (!Array.isArray(reg) || !reg.length) throw new Error('não salvou');
+      novo = reg[0];
+    }
+    window._nfse.certPor[clienteId] = { id: novo.id, cliente_id: clienteId, nome_arquivo: novo.nome_arquivo, storage_path: novo.storage_path, data_vencimento: novo.data_vencimento };
+    toast('Certificado salvo!', 'success');
+    renderCertPerfilNfse(false);
+    atualizarPerfilNfse();
+    renderNfsePerfis();
+  } catch (e) {
+    console.error('Certificado não salvo:', e);
+    toast('Não consegui salvar o certificado. Nada foi apagado; tente de novo.', 'error');
+    btn.disabled = false; btn.innerHTML = '<i class="ti ti-device-floppy"></i> Salvar certificado';
+  }
 }
 
 async function buscarIbgePerfilNfse(silencioso) {

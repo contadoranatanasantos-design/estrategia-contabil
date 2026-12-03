@@ -141,6 +141,7 @@
       <div class="nav-item" onclick="ir('clientes',this)"><i class="ti ti-users"></i> Carteira de Clientes</div>
       <div class="nav-section">Operacional</div>
       <div class="nav-item" onclick="ir('demandas',this)"><i class="ti ti-checkbox"></i> Gestão de Tarefas</div>
+      <div class="nav-item" onclick="ir('solicitacoes',this)"><i class="ti ti-message-2-check"></i> Solicitações</div>
       <div class="nav-item" onclick="ir('legalizacao',this)"><i class="ti ti-file-certificate"></i> Legalização</div>
       <div class="nav-item" onclick="ir('empresas',this)"><i class="ti ti-building"></i> Gestão Documental</div>
       <div class="nav-item" onclick="ir('lotes',this)"><i class="ti ti-cloud-upload"></i> Upload e Download</div>
@@ -169,7 +170,7 @@
   <div class="main">
     <div class="topbar">
       <div class="topbar-title" id="page-title">Dashboard</div>
-      <div class="topbar-badge" id="topbar-mes"></div>
+      <div style="display:flex;gap:10px;align-items:center"><button class="btn btn-sm btn-navy" onclick="abrirSolicitacao()" title="Registrar um pedido do cliente (atalho: Alt+N)"><i class="ti ti-plus"></i> Solicitação</button><div class="topbar-badge" id="topbar-mes"></div></div>
     </div>
     <div class="content" id="content"></div>
   </div>
@@ -316,7 +317,7 @@ document.getElementById('login-btn').onclick = login;
 document.getElementById('login-senha').onkeydown = e => { if(e.key==='Enter') login(); };
 
 // NAVEGAÇÃO
-const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', prints:'Prints de Comissão', nfse:'Notas Fiscais', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
+const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', solicitacoes:'Solicitações', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', prints:'Prints de Comissão', nfse:'Notas Fiscais', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
 function ir(pag, el) {
   if (typeof fecharComoFazer === 'function') fecharComoFazer();
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
@@ -325,7 +326,7 @@ function ir(pag, el) {
   document.getElementById('page-title').textContent = titulos[pag] || pag;
   const c = document.getElementById('content');
   c.innerHTML = '<div style="text-align:center;padding:40px;color:#9CA3AF"><i class="ti ti-loader" style="font-size:32px"></i><br>Carregando...</div>';
-  setTimeout(() => { if(pag==='dashboard') pagDashboard(); else if(pag==='clientes') pagClientes(); else if(pag==='demandas') pagDemandas(); else if(pag==='legalizacao') pagLegalizacao(); else if(pag==='recebleg') pagReceberLeg(); else if(pag==='fatgeral') pagFaturamentoGeral(); else if(pag==='empresas') pagEmpresas(); else if(pag==='lotes') pagLotes(); else if(pag==='prints') pagPrints(); else if(pag==='nfse') pagNfse(); else if(pag==='certificados') pagCertificados(); else if(pag==='processos') pagProcessos(); else if(pag==='receber') pagReceber(); else if(pag==='pagar') pagPagar(); else if(pag==='relatorios') pagRelatorios(); else if(pag==='configuracoes') pagConfig(); }, 200);
+  setTimeout(() => { if(pag==='dashboard') pagDashboard(); else if(pag==='clientes') pagClientes(); else if(pag==='demandas') pagDemandas(); else if(pag==='solicitacoes') pagSolicitacoes(); else if(pag==='legalizacao') pagLegalizacao(); else if(pag==='recebleg') pagReceberLeg(); else if(pag==='fatgeral') pagFaturamentoGeral(); else if(pag==='empresas') pagEmpresas(); else if(pag==='lotes') pagLotes(); else if(pag==='prints') pagPrints(); else if(pag==='nfse') pagNfse(); else if(pag==='certificados') pagCertificados(); else if(pag==='processos') pagProcessos(); else if(pag==='receber') pagReceber(); else if(pag==='pagar') pagPagar(); else if(pag==='relatorios') pagRelatorios(); else if(pag==='configuracoes') pagConfig(); }, 200);
 }
 
 function toast(msg, tipo='') { const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast show ${tipo}`; setTimeout(()=>t.className='toast',3000); }
@@ -371,6 +372,9 @@ async function pagDashboard() {
   const certsProximos = certsAlerta.length - certsVencidos;
   const certClienteIds = new Set(certs.map(cf => cf.cliente_id));
   const certsSemAnexo = clientes.filter(cl => !certClienteIds.has(cl.id)).length;
+  const solicAbertas = await api('solicitacoes?status=neq.concluido&select=id,prazo,status,responsavel');
+  const temSolic = Array.isArray(solicAbertas);
+  const solicAtr = temSolic ? solicAbertas.filter(solicAtrasada).length : 0;
   const c = document.getElementById('content');
   c.innerHTML = `
     <div style="margin-bottom:24px"><div style="font-size:20px;font-weight:600;color:var(--navy);margin-bottom:4px">Bem-vinda, Natana! 👋</div><div style="font-size:13px;color:#9CA3AF">Seu sistema está funcionando! <span style="color:var(--gold);font-weight:500">Comece cadastrando seus clientes.</span></div></div>
@@ -396,6 +400,15 @@ async function pagDashboard() {
         <div class="metric-sub">prazo já vencido, ainda pendente</div>
       </div>
     </div>
+    ${temSolic ? `<div class="card" id="dash-solic" style="border-left:4px solid ${solicAtr ? 'var(--danger)' : 'var(--gold)'};cursor:pointer" onclick="ir('solicitacoes')">
+      <div class="card-header"><div class="card-title">📨 Solicitações dos clientes</div>
+        <div style="display:flex;gap:8px"><button class="btn btn-sm btn-navy" onclick="event.stopPropagation();abrirSolicitacao()"><i class="ti ti-plus"></i> Solicitação</button><button class="btn btn-sm" onclick="event.stopPropagation();ir('solicitacoes')">Ver quadro →</button></div></div>
+      <div class="card-body" style="padding-top:0;display:flex;gap:32px;flex-wrap:wrap">
+        <div><span style="font-size:22px;font-weight:700;color:var(--warning)">${solicAbertas.filter(s => s.status === 'afazer').length}</span> <span style="font-size:13px;color:#6B7280">a fazer</span></div>
+        <div><span style="font-size:22px;font-weight:700;color:var(--navy)">${solicAbertas.filter(s => s.status === 'fazendo').length}</span> <span style="font-size:13px;color:#6B7280">fazendo</span></div>
+        <div><span style="font-size:22px;font-weight:700;color:var(--danger)">${solicAtr}</span> <span style="font-size:13px;color:#6B7280">atrasada${solicAtr === 1 ? '' : 's'}</span></div>
+      </div>
+    </div>` : ''}
     ${(certsAlerta.length > 0 || certsSemAnexo > 0) ? `
     <div class="card" style="border-left:4px solid var(--danger);cursor:pointer" onclick="ir('certificados')">
       <div class="card-header">
@@ -6375,6 +6388,8 @@ async function pagPrints() {
       <div class="card-body">
         <div style="font-size:13px;color:#4B5563;margin-bottom:8px">Cada cliente tem um link só dele. Quando ele envia o print, os valores aparecem aqui sozinhos, já no cliente certo. Use <strong>{link}</strong> onde o link deve entrar.</div>
         <div class="field" style="margin:0"><textarea id="msg-link-print" onchange="localStorage.setItem('msg_link_print', this.value)">${escaparTexto(localStorage.getItem('msg_link_print') || MSG_LINK_PRINT_PADRAO)}</textarea></div>
+        <div style="font-size:13px;color:#4B5563;margin:14px 0 8px"><strong>Mensagem de lembrete</strong> (vai só para quem já tem o link e ainda não mandou o print deste mês). Também usa <strong>{link}</strong>.</div>
+        <div class="field" style="margin:0"><textarea id="msg-lembrete-print" onchange="localStorage.setItem('msg_lembrete_print', this.value)">${escaparTexto(localStorage.getItem('msg_lembrete_print') || MSG_LEMBRETE_PRINT_PADRAO)}</textarea></div>
       </div>
     </div>
     <div class="card">
@@ -6392,9 +6407,12 @@ async function pagPrints() {
 // ---- Seleção em lote: criar links e enviar pelo WhatsApp em fila ----
 // O WhatsApp não deixa enviar sozinho (sem API oficial): a fila abre uma conversa por vez,
 // já com a mensagem e o link, e ela só aperta Enter. O sistema lembra quem já foi aberto no mês.
-function chaveEnviadosPrints() { return `links_print_enviados_${anoSel}_${mesSel}`; }
-function enviadosPrints() { try { return JSON.parse(localStorage.getItem(chaveEnviadosPrints()) || '{}'); } catch { return {}; } }
-function marcarEnviadoPrint(clienteId) { const m = enviadosPrints(); m[clienteId] = new Date().toISOString(); localStorage.setItem(chaveEnviadosPrints(), JSON.stringify(m)); }
+// tipo '' = mensagem do link; 'lembrete' = cobrança de quem tem link e ainda não mandou o print.
+const MSG_LEMBRETE_PRINT_PADRAO = 'Prezado Cliente, verificamos que até o momento não foi anexado o print da comissão. Estamos no aguardo para emitir a sua Nota Fiscal.\nFavor anexar nesse link:\n{link}\n\nAtenciosamente, Equipe Estratégia Contábil';
+function chaveEnviadosPrints(tipo = '') { return `links_print_${tipo === 'lembrete' ? 'lembretes' : 'enviados'}_${anoSel}_${mesSel}`; }
+function enviadosPrints(tipo = '') { try { return JSON.parse(localStorage.getItem(chaveEnviadosPrints(tipo)) || '{}'); } catch { return {}; } }
+function marcarEnviadoPrint(clienteId, tipo = '') { const m = enviadosPrints(tipo); m[clienteId] = new Date().toISOString(); localStorage.setItem(chaveEnviadosPrints(tipo), JSON.stringify(m)); }
+function faltamPrintIds(ids) { const { linkPor, enviosPor } = window._prints; return ids.filter(id => linkPor[id] && !enviosPor[id]); }
 
 function marcarPrintSel(clienteId, marcado) {
   const s = window._prints.sel;
@@ -6420,7 +6438,8 @@ function renderAcoesPrints() {
     <span style="font-size:13px;color:#6B7280;margin-left:6px">${ids.length ? `<strong>${ids.length}</strong> marcado(s)` : 'Nenhum marcado'}</span>
     <span style="flex:1"></span>
     <button class="btn btn-sm btn-navy" ${semLink ? '' : 'disabled'} onclick="criarLinksSelecionados()"><i class="ti ti-link-plus"></i> Criar link dos marcados${semLink ? ` (${semLink})` : ''}</button>
-    <button class="btn btn-sm btn-success" ${comLink ? '' : 'disabled'} onclick="abrirFilaPrints()"><i class="ti ti-brand-whatsapp"></i> Enviar para os marcados${comLink ? ` (${comLink})` : ''}</button>
+    <button class="btn btn-sm btn-success" ${comLink ? '' : 'disabled'} onclick="abrirFilaPrints()"><i class="ti ti-brand-whatsapp"></i> Enviar link para os marcados${comLink ? ` (${comLink})` : ''}</button>
+    <button class="btn btn-sm" style="background:#F59E0B;color:#fff;border-color:#F59E0B" ${faltamPrintIds(ids).length ? '' : 'disabled'} onclick="abrirFilaPrints('lembrete')" title="Só para quem tem link e ainda não mandou o print deste mês"><i class="ti ti-bell"></i> Lembrete para os marcados${faltamPrintIds(ids).length ? ` (${faltamPrintIds(ids).length})` : ''}</button>
     ${ids.length ? `<button class="btn btn-sm" onclick="window._prints.sel.clear();renderPrints()">Limpar</button>` : ''}`;
 }
 
@@ -6436,23 +6455,26 @@ async function criarLinksSelecionados() {
   toast(`${res.length} link(s) criado(s). Agora é só clicar em "Enviar para os marcados".`, 'success');
 }
 
-function abrirFilaPrints() {
+function abrirFilaPrints(tipo = '') {
   const { sel, linkPor, lista } = window._prints;
+  const lembrete = tipo === 'lembrete';
+  window._prints.tipoFila = tipo;
   window._prints.fila = lista.filter(cl => sel.has(cl.id) && linkPor[cl.id]).map(cl => cl.id);
+  if (lembrete) window._prints.fila = faltamPrintIds(window._prints.fila);
   document.getElementById('prints-fila-modal').classList.add('show');
   renderFilaPrints();
 }
 function fecharFilaPrints() { document.getElementById('prints-fila-modal').classList.remove('show'); renderPrints(); }
 
 function renderFilaPrints() {
-  const { fila, lista } = window._prints;
-  const env = enviadosPrints();
+  const { fila, lista, tipoFila } = window._prints;
+  const env = enviadosPrints(tipoFila);
   const cls = fila.map(id => lista.find(x => x.id === id)).filter(Boolean);
   const proximo = cls.find(cl => !env[cl.id] && (cl.telefone || '').replace(/\D/g, ''));
   const feitos = cls.filter(cl => env[cl.id]).length;
   document.getElementById('prints-fila').innerHTML = `
-    <div class="modal-title">Enviar o link pelo WhatsApp — ${feitos} de ${cls.length}</div>
-    <div class="modal-sub">Clique em <strong>Abrir próximo</strong>: o WhatsApp abre na conversa do cliente com a mensagem e o link prontos. Aperte <strong>Enter</strong> lá, volte aqui e clique de novo.</div>
+    <div class="modal-title">${tipoFila === 'lembrete' ? 'Lembrete de print pelo WhatsApp' : 'Enviar o link pelo WhatsApp'} — ${feitos} de ${cls.length}</div>
+    <div class="modal-sub">${tipoFila === 'lembrete' ? 'Só entram aqui os marcados que têm link e ainda não mandaram o print deste mês. ' : ''}Clique em <strong>Abrir próximo</strong>: o WhatsApp abre na conversa do cliente com a mensagem e o link prontos. Aperte <strong>Enter</strong> lá, volte aqui e clique de novo.</div>
     <div style="margin:10px 0">${proximo
       ? `<button class="btn btn-success" style="width:100%;justify-content:center;height:44px;font-size:15px" onclick="abrirProximoFilaPrints('${proximo.id}')"><i class="ti ti-brand-whatsapp"></i> Abrir próximo: ${escaparTexto(proximo.razao_social)}</button>`
       : `<div style="text-align:center;padding:12px;background:#ECFDF5;border-radius:8px;color:#065F46;font-weight:500"><i class="ti ti-circle-check"></i> Todos da fila foram abertos.</div>`}</div>
@@ -6461,14 +6483,14 @@ function renderFilaPrints() {
       const feito = env[cl.id];
       return `<tr><td style="${feito ? 'color:#9CA3AF;text-decoration:line-through' : ''}">${escaparTexto(cl.razao_social)}</td>
         <td style="font-size:12px">${feito ? `<span class="badge badge-success">aberto ${new Date(feito).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>`
-          : tel ? '<span style="color:#9CA3AF">na fila</span>' : `<button class="btn btn-sm" onclick="whatsLinkPrint('${cl.id}')" title="Copia a mensagem com o link"><i class="ti ti-copy"></i> sem telefone: copiar</button>`}</td>
+          : tel ? '<span style="color:#9CA3AF">na fila</span>' : `<button class="btn btn-sm" onclick="whatsLinkPrint('${cl.id}', window._prints.tipoFila)" title="Copia a mensagem com o link"><i class="ti ti-copy"></i> sem telefone: copiar</button>`}</td>
         <td style="text-align:right">${feito ? `<button class="btn btn-sm" onclick="abrirProximoFilaPrints('${cl.id}')" title="Abrir de novo">reenviar</button>` : ''}</td></tr>`;
     }).join('')}</tbody></table></div>
     <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="fecharFilaPrints()">Fechar</button></div>`;
 }
 
 function abrirProximoFilaPrints(clienteId) {
-  whatsLinkPrint(clienteId);
+  whatsLinkPrint(clienteId, window._prints.tipoFila);
   renderFilaPrints();
 }
 
@@ -6501,6 +6523,7 @@ function renderPrints() {
   renderAcoesPrints();
   if (!linhas.length) { document.getElementById('prints-tabela').innerHTML = '<div class="empty-state"><i class="ti ti-mood-empty"></i>Nenhum cliente neste filtro.</div>'; return; }
   const enviadosMes = enviadosPrints();
+  const lembretesMes = enviadosPrints('lembrete');
   document.getElementById('prints-tabela').innerHTML = `<table class="table">
     <thead><tr><th style="width:32px"></th><th style="width:28%">Cliente</th><th style="width:24%">Link</th><th>Print de ${meses[mesSel]}</th></tr></thead>
     <tbody>${linhas.map(cl => {
@@ -6534,7 +6557,8 @@ function renderPrints() {
         </div>`).join('')
         : `<span style="font-size:12px;color:#9CA3AF">${link ? 'Ainda não enviou' : '—'}</span>`;
       const abertoEm = enviadosMes[cl.id];
-      return `<tr><td><input type="checkbox" ${window._prints.sel.has(cl.id) ? 'checked' : ''} onchange="marcarPrintSel('${cl.id}', this.checked)"></td><td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>${cl.telefone ? '' : '<div style="font-size:11px;color:var(--danger)">sem telefone no cadastro</div>'}</td><td>${colLink}${abertoEm && link ? `<div style="font-size:11px;color:#059669;margin-top:4px"><i class="ti ti-brand-whatsapp"></i> link enviado ${new Date(abertoEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>` : ''}</td><td>${colEnvio}</td></tr>`;
+      const lembreteEm = !env.length && lembretesMes[cl.id];
+      return `<tr><td><input type="checkbox" ${window._prints.sel.has(cl.id) ? 'checked' : ''} onchange="marcarPrintSel('${cl.id}', this.checked)"></td><td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>${cl.telefone ? '' : '<div style="font-size:11px;color:var(--danger)">sem telefone no cadastro</div>'}</td><td>${colLink}${abertoEm && link ? `<div style="font-size:11px;color:#059669;margin-top:4px"><i class="ti ti-brand-whatsapp"></i> link enviado ${new Date(abertoEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>` : ''}${lembreteEm && link ? `<div style="font-size:11px;color:#B45309;margin-top:2px"><i class="ti ti-bell"></i> lembrete enviado ${new Date(lembreteEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>` : ''}</td><td>${colEnvio}</td></tr>`;
     }).join('')}</tbody></table>`;
 }
 
@@ -6561,11 +6585,13 @@ function copiarLinkPrint(clienteId) {
   navigator.clipboard.writeText(linkEnvioPrint(l.token)).then(() => toast('Link copiado!', 'success')).catch(() => toast('Não foi possível copiar.', 'error'));
 }
 
-function whatsLinkPrint(clienteId) {
+function whatsLinkPrint(clienteId, tipo = '') {
   const l = window._prints.linkPor[clienteId];
   const cl = window._prints.lista.find(x => x.id === clienteId);
   if (!l || !cl) return;
-  const modelo = document.getElementById('msg-link-print')?.value || MSG_LINK_PRINT_PADRAO;
+  const modelo = tipo === 'lembrete'
+    ? (document.getElementById('msg-lembrete-print')?.value || MSG_LEMBRETE_PRINT_PADRAO)
+    : (document.getElementById('msg-link-print')?.value || MSG_LINK_PRINT_PADRAO);
   const msg = (modelo.includes('{link}') ? modelo : modelo + '\n{link}').replace(/\{link\}/g, linkEnvioPrint(l.token));
   const tel = (cl.telefone || '').replace(/\D/g, '');
   if (!tel) {
@@ -6573,7 +6599,7 @@ function whatsLinkPrint(clienteId) {
     return;
   }
   window.open(`whatsapp://send?phone=${tel.startsWith('55') ? tel : '55' + tel}&text=${encodeURIComponent(msg)}`, '_blank');
-  marcarEnviadoPrint(clienteId);
+  marcarEnviadoPrint(clienteId, tipo);
 }
 
 async function verPrint(id) {
@@ -7468,6 +7494,291 @@ async function salvarModeloNfse(id) {
 }
 
 function fecharModal(id) { document.getElementById(id).classList.remove('show'); }
+
+// ---- SOLICITAÇÕES: pedidos dos clientes fora da rotina (recalcular guia, simular rescisão...) ----
+// Quadro A fazer → Fazendo → Concluído (arrastar no computador, seta no celular). Banco: adicionar_solicitacoes.sql.
+// Ela copia a mensagem do WhatsApp e cola: o sistema tenta reconhecer o cliente e o tipo; ela confere e salva.
+const SOLIC_TIPOS = ['Recálculo de guia', 'Rescisão', 'Férias', 'Admissão', 'Folha / holerite', 'Declaração', 'Nota fiscal', 'Certidão', 'Parcelamento', 'Alteração cadastral', 'Dúvida', 'Documento', 'Outros'];
+const SOLIC_COLUNAS = [['afazer', 'A fazer', 'var(--warning)'], ['fazendo', 'Fazendo', 'var(--info, #3B82F6)'], ['concluido', 'Concluído', 'var(--success)']];
+const SOLIC_PALAVRAS = [
+  [/\b(das|darf|gps|guia|guias|boleto|recalc|recalcul|2a via|segunda via|fgts|inss)\b/, 'Recálculo de guia'],
+  [/rescis|demiss|demitir|aviso previo|trct/, 'Rescisão'],
+  [/\bferias\b/, 'Férias'],
+  [/admiss|admitir|contratar|registrar funcion/, 'Admissão'],
+  [/holerite|contracheque|folha de pag|salario/, 'Folha / holerite'],
+  [/declarac|decore|faturamento|comprovante de renda/, 'Declaração'],
+  [/nota fiscal|\bnf\b|\bnfs|\bnota\b/, 'Nota fiscal'],
+  [/certid|\bcnd\b/, 'Certidão'],
+  [/parcel/, 'Parcelamento'],
+  [/endereco|alterac|socio|capital social|cnae/, 'Alteração cadastral'],
+  [/duvida|pergunt|\?/, 'Dúvida']
+];
+let filtroSolicResp = '', verSolicAntigas = false;
+
+function solicNorm(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+function solicHoje() { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }
+function solicAtrasada(s) { return s.status !== 'concluido' && s.prazo && new Date(s.prazo + 'T00:00:00') < solicHoje(); }
+function solicDataBR(iso) { return iso ? new Date(iso + (iso.length === 10 ? 'T00:00:00' : '')).toLocaleDateString('pt-BR') : ''; }
+
+// Clientes e sócios para reconhecer quem mandou a mensagem (carrega uma vez por sessão de tela).
+async function solicBase(forcar) {
+  if (window._solicBase && !forcar) return window._solicBase;
+  const [clientes, socios] = await Promise.all([
+    api('clientes?select=id,razao_social,nome_fantasia,telefone,status&order=razao_social'),
+    api('socios?select=nome,cliente_id')
+  ]);
+  window._solicBase = { clientes: Array.isArray(clientes) ? clientes : [], socios: Array.isArray(socios) ? socios : [] };
+  return window._solicBase;
+}
+
+// Lê o que foi colado do WhatsApp. No WhatsApp do computador a cópia vem como
+// "[17:51, 03/12/2026] Fulano: texto". Devolve quem mandou, o texto limpo, o cliente provável e o tipo provável.
+function lerMensagemSolic(texto) {
+  const linhas = String(texto || '').split(/\r?\n/);
+  const cab = /^\s*\[(\d{1,2}:\d{2})(?:,\s*([\d\/.-]+))?\]\s*([^:]{1,80}):\s?/;
+  let remetente = '';
+  const limpas = linhas.map(l => { const m = l.match(cab); if (m) { remetente = remetente || m[3].trim(); return l.replace(cab, ''); } return l; });
+  const descricao = limpas.join('\n').trim();
+  const t = solicNorm(descricao);
+  const tipo = (SOLIC_PALAVRAS.find(([re]) => re.test(t)) || [null, ''])[1];
+  return { remetente, descricao, tipo, cliente: remetente ? acharClienteSolic(remetente) : null };
+}
+
+function acharClienteSolic(remetente) {
+  const { clientes, socios } = window._solicBase || { clientes: [], socios: [] };
+  const dig = remetente.replace(/\D/g, '');
+  if (dig.length >= 8) {
+    const fim = dig.slice(-8);
+    const porTel = clientes.filter(c => (c.telefone || '').replace(/\D/g, '').endsWith(fim));
+    if (porTel.length === 1) return porTel[0];
+  }
+  const vazias = new Set(['ltda', 'me', 'epp', 'eireli', 'da', 'de', 'do', 'dos', 'das', 'e', 'representacao', 'representacoes', 'comercial', 'servicos', 'comercio', 'sa', 'cia', 'sr', 'sra', 'dr', 'dra']);
+  const palavras = s => solicNorm(s).split(/[^a-z0-9]+/).filter(p => p.length >= 3 && !vazias.has(p));
+  const alvo = palavras(remetente);
+  if (!alvo.length) return null;
+  const sociosPor = {};
+  socios.forEach(s => { (sociosPor[s.cliente_id] = sociosPor[s.cliente_id] || []).push(s.nome); });
+  const notas = clientes.map(c => {
+    const set = new Set(palavras([c.razao_social, c.nome_fantasia, ...(sociosPor[c.id] || [])].join(' ')));
+    return { c, n: alvo.filter(p => set.has(p)).length };
+  }).filter(x => x.n > 0).sort((a, b) => b.n - a.n);
+  if (!notas.length) return null;
+  // Só sugere se for claro: casou pelo menos 2 palavras (ou a única que havia) e não empatou com outro cliente.
+  const melhor = notas[0];
+  if (notas[1] && notas[1].n === melhor.n) return null;
+  if (melhor.n < Math.min(2, alvo.length)) return null;
+  return melhor.c;
+}
+
+async function pagSolicitacoes() {
+  const c = document.getElementById('content');
+  const limite = new Date(); limite.setDate(limite.getDate() - 30);
+  const filtroData = verSolicAntigas ? '' : `&or=(status.neq.concluido,concluido_em.gte."${limite.toISOString()}")`;
+  const [lista] = await Promise.all([
+    api(`solicitacoes?select=*${filtroData}&order=prazo.asc.nullslast,criado_em.asc`),
+    solicBase(true)
+  ]);
+  if (!Array.isArray(lista)) {
+    c.innerHTML = `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-database-off"></i>Falta preparar o banco para esta tela.<br><br>Rode no Supabase (SQL Editor) o arquivo <strong>adicionar_solicitacoes.sql</strong> e depois volte aqui.</div></div></div>`;
+    return;
+  }
+  window._solic = { lista };
+  const responsaveis = [...new Set(['Natana', ...lista.map(s => s.responsavel).filter(Boolean)])];
+  c.innerHTML = `
+    <div class="page-header">
+      <div class="page-header-title">Solicitações dos clientes</div>
+      <button class="btn btn-navy" onclick="abrirSolicitacao()"><i class="ti ti-plus"></i> Solicitação</button>
+    </div>
+    <div class="grid-4" id="solic-metricas"></div>
+    <div class="card"><div class="card-header" style="gap:10px;flex-wrap:wrap">
+      <select onchange="filtroSolicResp=this.value;renderSolicitacoes()" style="height:34px;padding:0 10px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px">
+        <option value="">Todos os responsáveis</option>${responsaveis.map(r => `<option ${r === filtroSolicResp ? 'selected' : ''}>${escaparTexto(r)}</option>`).join('')}<option value="__sem" ${filtroSolicResp === '__sem' ? 'selected' : ''}>Sem responsável</option></select>
+      <input id="solic-busca" placeholder="Buscar cliente ou pedido..." oninput="renderSolicitacoes()" style="height:34px;padding:0 10px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px;width:240px">
+      <label style="display:flex;gap:6px;align-items:center;font-size:12px;color:#6B7280;margin-left:auto;cursor:pointer"><input type="checkbox" ${verSolicAntigas ? 'checked' : ''} onchange="verSolicAntigas=this.checked;pagSolicitacoes()"> Mostrar concluídas há mais de 30 dias</label>
+    </div></div>
+    <div id="solic-quadro" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;align-items:start"></div>`;
+  renderSolicitacoes();
+}
+
+function renderSolicitacoes() {
+  const { lista } = window._solic;
+  const busca = solicNorm(document.getElementById('solic-busca')?.value || '').trim();
+  const vis = lista.filter(s => {
+    if (filtroSolicResp === '__sem' ? s.responsavel : (filtroSolicResp && s.responsavel !== filtroSolicResp)) return false;
+    return !busca || solicNorm(`${s.cliente_nome} ${s.descricao} ${s.tipo}`).includes(busca);
+  });
+  const abertas = vis.filter(s => s.status !== 'concluido');
+  const atrasadas = abertas.filter(solicAtrasada).length;
+  document.getElementById('solic-metricas').innerHTML = `
+    <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">A fazer</div><div class="metric-value">${vis.filter(s => s.status === 'afazer').length}</div></div>
+    <div class="metric"><div class="metric-label">Fazendo</div><div class="metric-value">${vis.filter(s => s.status === 'fazendo').length}</div></div>
+    <div class="metric" style="border-left-color:var(--danger)"><div class="metric-label">Atrasadas</div><div class="metric-value" style="color:${atrasadas ? 'var(--danger)' : 'inherit'}">${atrasadas}</div><div class="metric-sub">prazo vencido e não concluída</div></div>
+    <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Concluídas</div><div class="metric-value">${vis.filter(s => s.status === 'concluido').length}</div><div class="metric-sub">${verSolicAntigas ? 'todas' : 'últimos 30 dias'}</div></div>`;
+  document.getElementById('solic-quadro').innerHTML = SOLIC_COLUNAS.map(([st, nome, cor]) => {
+    const itens = vis.filter(s => s.status === st).sort((a, b) =>
+      st === 'concluido' ? String(b.concluido_em || '').localeCompare(String(a.concluido_em || ''))
+        : (solicAtrasada(b) - solicAtrasada(a)) || String(a.prazo || '9999').localeCompare(String(b.prazo || '9999')));
+    return `<div class="card" style="margin:0;background:#F9FAFB;border-top:3px solid ${cor}" ondragover="event.preventDefault();this.style.outline='2px dashed var(--gold)'" ondragleave="this.style.outline=''" ondrop="event.preventDefault();this.style.outline='';moverSolicitacao(event.dataTransfer.getData('text/plain'),'${st}')">
+      <div class="card-header" style="padding:10px 14px"><div class="card-title">${nome} <span style="color:#9CA3AF;font-weight:400">(${itens.length})</span></div>
+        ${st === 'afazer' ? `<button class="btn btn-sm" onclick="abrirSolicitacao()" title="Nova solicitação"><i class="ti ti-plus"></i></button>` : ''}</div>
+      <div style="padding:0 10px 10px;display:flex;flex-direction:column;gap:8px;min-height:80px">${itens.length ? itens.map(cartaoSolicitacao).join('') : '<div style="text-align:center;color:#9CA3AF;font-size:12px;padding:18px 0">Arraste um cartão para cá</div>'}</div>
+    </div>`;
+  }).join('');
+}
+
+function cartaoSolicitacao(s) {
+  const atr = solicAtrasada(s);
+  const prox = s.status === 'afazer' ? 'fazendo' : s.status === 'fazendo' ? 'concluido' : '';
+  const ant = s.status === 'concluido' ? 'fazendo' : s.status === 'fazendo' ? 'afazer' : '';
+  const texto = String(s.descricao || '');
+  return `<div draggable="true" ondragstart="event.dataTransfer.setData('text/plain','${s.id}')" style="background:#fff;border:1px solid ${atr ? '#FCA5A5' : 'var(--border)'};border-left:4px solid ${atr ? 'var(--danger)' : 'var(--border)'};border-radius:10px;padding:10px 12px;cursor:grab">
+    <div style="display:flex;justify-content:space-between;gap:6px;align-items:flex-start">
+      <div style="font-weight:600;font-size:13px;color:var(--navy)">${escaparTexto(s.cliente_nome || 'Sem cliente')}</div>
+      <span class="badge badge-navy" style="white-space:nowrap">${escaparTexto(s.tipo || 'Outros')}</span>
+    </div>
+    <div style="font-size:12.5px;color:#374151;margin:6px 0;white-space:pre-wrap;word-break:break-word">${escaparTexto(texto.length > 180 ? texto.slice(0, 180) + '…' : texto)}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:#6B7280;align-items:center">
+      ${s.prazo ? `<span style="${atr ? 'color:var(--danger);font-weight:600' : ''}"><i class="ti ti-calendar"></i> ${solicDataBR(s.prazo)}${atr ? ' · atrasada' : ''}</span>` : '<span>sem prazo</span>'}
+      ${s.responsavel ? `<span><i class="ti ti-user"></i> ${escaparTexto(s.responsavel)}</span>` : '<span style="color:#B45309">sem responsável</span>'}
+      ${s.status === 'concluido' && s.concluido_em ? `<span style="color:var(--success)"><i class="ti ti-check"></i> ${solicDataBR(s.concluido_em)}</span>` : ''}
+    </div>
+    <div style="display:flex;gap:6px;margin-top:8px;justify-content:flex-end">
+      ${ant ? `<button class="btn btn-sm" onclick="moverSolicitacao('${s.id}','${ant}')" title="Voltar"><i class="ti ti-arrow-left"></i></button>` : ''}
+      <button class="btn btn-sm" onclick="abrirSolicitacao('${s.id}')" title="Abrir / editar"><i class="ti ti-pencil"></i></button>
+      ${s.status === 'concluido' ? `<button class="btn btn-sm btn-success" onclick="avisarClienteSolicitacao('${s.id}')" title="Avisar o cliente pelo WhatsApp"><i class="ti ti-brand-whatsapp"></i></button>` : ''}
+      ${prox ? `<button class="btn btn-sm btn-navy" onclick="moverSolicitacao('${s.id}','${prox}')" title="${prox === 'fazendo' ? 'Começar (Fazendo)' : 'Concluir'}"><i class="ti ti-arrow-right"></i> ${prox === 'fazendo' ? 'Fazendo' : 'Concluir'}</button>` : ''}
+    </div>
+  </div>`;
+}
+
+async function moverSolicitacao(id, status) {
+  const s = window._solic?.lista.find(x => x.id === id);
+  if (!s || s.status === status) return;
+  const agora = new Date().toISOString();
+  const dados = { status, atualizado_em: agora };
+  if (status === 'fazendo' && !s.iniciado_em) dados.iniciado_em = agora;
+  dados.concluido_em = status === 'concluido' ? agora : null;
+  const res = await api(`solicitacoes?id=eq.${id}`, 'PATCH', dados);
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui mover o cartão. Atualize a página e tente de novo.', 'error'); return; }
+  Object.assign(s, res[0]);
+  renderSolicitacoes();
+  if (status === 'concluido' && solicTelefone(s) && confirm(`Solicitação concluída.\n\nQuer avisar ${s.cliente_nome || 'o cliente'} pelo WhatsApp agora?`)) avisarClienteSolicitacao(id);
+}
+
+function solicTelefone(s) {
+  const cl = (window._solicBase?.clientes || []).find(c => c.id === s.cliente_id);
+  return (cl?.telefone || '').replace(/\D/g, '');
+}
+function avisarClienteSolicitacao(id) {
+  const s = window._solic?.lista.find(x => x.id === id);
+  const tel = s && solicTelefone(s);
+  if (!tel) { toast('Este cliente não tem telefone no cadastro.', 'error'); return; }
+  const msg = `Olá! Sua solicitação foi concluída: ${s.tipo && s.tipo !== 'Outros' ? s.tipo.toLowerCase() : 'o que você nos pediu'}.\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente, Equipe Estratégia Contábil`;
+  window.open(`whatsapp://send?phone=${tel.startsWith('55') ? tel : '55' + tel}&text=${encodeURIComponent(msg)}`, '_blank');
+}
+
+// Janela de nova solicitação / edição. Fica fora do #content para abrir de qualquer tela (botão do topo e Alt+N).
+async function abrirSolicitacao(id) {
+  await solicBase();
+  let ov = document.getElementById('ov-solic');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.className = 'overlay'; ov.id = 'ov-solic';
+    ov.onclick = e => { if (e.target === ov) fecharModal('ov-solic'); };
+    ov.innerHTML = '<div class="modal" style="width:620px" id="solic-modal"></div>';
+    document.body.appendChild(ov);
+  }
+  const s = id ? (window._solic?.lista || []).find(x => x.id === id) : null;
+  if (id && !s) return;
+  const { clientes } = window._solicBase;
+  const amanha = new Date(); amanha.setDate(amanha.getDate() + (amanha.getDay() === 5 ? 3 : amanha.getDay() === 6 ? 2 : 1));
+  const respPadrao = localStorage.getItem('solic_resp_padrao') || 'Natana';
+  const responsaveis = [...new Set(['Natana', ...((window._solic?.lista || []).map(x => x.responsavel).filter(Boolean))])];
+  document.getElementById('solic-modal').innerHTML = `
+    <div class="modal-title">${s ? 'Solicitação' : 'Nova solicitação'}</div>
+    <div class="modal-sub">${s ? `Registrada em ${new Date(s.criado_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}` : 'Cole aqui a mensagem do cliente (no WhatsApp do computador: selecione, Ctrl+C e Ctrl+V aqui). O sistema tenta achar o cliente e o tipo; confira antes de salvar.'}</div>
+    <div class="field"><label>O que foi pedido</label>
+      <textarea id="solic-desc" rows="5" oninput="aoColarSolicitacao()" placeholder="Ex.: Natana, recalcula o DAS pra mim, perdi o prazo">${escaparTexto(s?.descricao || '')}</textarea>
+      <div id="solic-dica" style="font-size:11.5px;color:#059669;margin-top:3px"></div></div>
+    <div class="form-grid-2">
+      <div class="field"><label>Cliente</label>
+        <input id="solic-cliente" list="solic-clientes-lista" value="${escaparTexto(s?.cliente_nome || '')}" placeholder="Digite para buscar">
+        <datalist id="solic-clientes-lista">${clientes.filter(c => (c.status || 'Ativo') !== 'Cancelado').map(c => `<option value="${escaparTexto(c.razao_social)}">`).join('')}</datalist></div>
+      <div class="field"><label>Tipo</label>
+        <select id="solic-tipo">${SOLIC_TIPOS.map(t => `<option ${t === (s?.tipo || 'Outros') ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div class="field"><label>Prazo</label><input id="solic-prazo" type="date" value="${s ? (s.prazo || '') : amanha.toISOString().slice(0, 10)}"></div>
+      <div class="field"><label>Responsável</label>
+        <input id="solic-resp" list="solic-resp-lista" value="${escaparTexto(s ? (s.responsavel || '') : respPadrao)}">
+        <datalist id="solic-resp-lista">${responsaveis.map(r => `<option value="${escaparTexto(r)}">`).join('')}</datalist></div>
+      <div class="field"><label>Chegou por</label>
+        <select id="solic-origem">${['WhatsApp', 'Telefone', 'E-mail', 'Pessoalmente'].map(o => `<option ${o === (s?.origem || 'WhatsApp') ? 'selected' : ''}>${o}</option>`).join('')}</select></div>
+      ${s ? `<div class="field"><label>Situação</label><select id="solic-status">${SOLIC_COLUNAS.map(([v, n]) => `<option value="${v}" ${v === s.status ? 'selected' : ''}>${n}</option>`).join('')}</select></div>` : ''}
+    </div>
+    <div class="field"><label>Observação (opcional)</label><input id="solic-obs" value="${escaparTexto(s?.observacao || '')}" placeholder="Ex.: guia nova enviada no WhatsApp"></div>
+    <div style="display:flex;gap:8px;justify-content:space-between;margin-top:8px">
+      <div>${s ? `<button class="btn btn-danger" onclick="excluirSolicitacao('${s.id}')"><i class="ti ti-trash"></i> Excluir</button>` : ''}</div>
+      <div style="display:flex;gap:8px"><button class="btn" onclick="fecharModal('ov-solic')">Cancelar</button>
+      <button class="btn btn-navy" onclick="salvarSolicitacao(${s ? `'${s.id}'` : ''})"><i class="ti ti-check"></i> Salvar</button></div>
+    </div>`;
+  ov.classList.add('show');
+  setTimeout(() => document.getElementById('solic-desc')?.focus(), 50);
+}
+
+// Ao colar: tira o "[17:51, 03/12/2026] Fulano:" do texto e sugere cliente e tipo (só preenche campo vazio).
+function aoColarSolicitacao() {
+  const campo = document.getElementById('solic-desc');
+  const r = lerMensagemSolic(campo.value);
+  const dica = [];
+  if (r.remetente && r.descricao !== campo.value.trim()) campo.value = r.descricao;
+  const cli = document.getElementById('solic-cliente');
+  if (r.cliente && !cli.value.trim()) { cli.value = r.cliente.razao_social; dica.push(`cliente reconhecido pelo nome "${r.remetente}": confira`); }
+  else if (r.remetente && !cli.value.trim()) dica.push(`mensagem de "${r.remetente}": não achei o cliente com certeza, escolha na lista`);
+  const tipo = document.getElementById('solic-tipo');
+  if (r.tipo && tipo.value === 'Outros') { tipo.value = r.tipo; dica.push(`tipo sugerido: ${r.tipo}`); }
+  document.getElementById('solic-dica').textContent = dica.join(' · ');
+}
+
+async function salvarSolicitacao(id) {
+  const desc = document.getElementById('solic-desc').value.trim();
+  if (!desc) { toast('Escreva ou cole o que foi pedido.', 'error'); return; }
+  const nomeCli = document.getElementById('solic-cliente').value.trim();
+  const cl = (window._solicBase?.clientes || []).find(c => c.razao_social === nomeCli);
+  if (nomeCli && !cl && !confirm(`"${nomeCli}" não está na carteira de clientes.\n\nSalvar assim mesmo (sem ligar a um cliente)?`)) return;
+  const resp = document.getElementById('solic-resp').value.trim();
+  const dados = {
+    descricao: desc, cliente_id: cl?.id || null, cliente_nome: cl?.razao_social || nomeCli || null,
+    tipo: document.getElementById('solic-tipo').value, prazo: document.getElementById('solic-prazo').value || null,
+    responsavel: resp || null, origem: document.getElementById('solic-origem').value,
+    observacao: document.getElementById('solic-obs').value.trim() || null, atualizado_em: new Date().toISOString()
+  };
+  const st = document.getElementById('solic-status');
+  const antes = id ? (window._solic?.lista || []).find(x => x.id === id) : null;
+  if (st && antes && st.value !== antes.status) {
+    dados.status = st.value;
+    if (st.value === 'fazendo' && !antes.iniciado_em) dados.iniciado_em = dados.atualizado_em;
+    dados.concluido_em = st.value === 'concluido' ? dados.atualizado_em : null;
+  }
+  const res = id ? await api(`solicitacoes?id=eq.${id}`, 'PATCH', dados) : await api('solicitacoes', 'POST', dados);
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar. Se for a primeira vez, rode o adicionar_solicitacoes.sql no Supabase.', 'error'); return; }
+  if (!id && resp) localStorage.setItem('solic_resp_padrao', resp);
+  fecharModal('ov-solic');
+  toast(id ? 'Solicitação atualizada.' : 'Solicitação registrada em "A fazer".', 'success');
+  if (document.getElementById('solic-quadro')) pagSolicitacoes();
+  else if (document.getElementById('dash-solic')) pagDashboard();
+}
+
+async function excluirSolicitacao(id) {
+  if (!confirm('Excluir esta solicitação? Não dá para desfazer.\n\nSe ela já foi feita, prefira mover para Concluído.')) return;
+  const res = await api(`solicitacoes?id=eq.${id}`, 'DELETE');
+  if (res && res.error) { toast('Não consegui excluir.', 'error'); return; }
+  fecharModal('ov-solic');
+  pagSolicitacoes();
+}
+
+// Atalho Alt+N: nova solicitação de qualquer tela (só depois de entrar no sistema).
+document.addEventListener('keydown', e => {
+  if (e.altKey && !e.ctrlKey && (e.key === 'n' || e.key === 'N') && TOKEN && document.getElementById('content')) { e.preventDefault(); abrirSolicitacao(); }
+});
 
 if (TOKEN) iniciar();
 </script>

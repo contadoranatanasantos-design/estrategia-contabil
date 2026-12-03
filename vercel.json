@@ -1,0 +1,5 @@
+{
+  "functions": {
+    "api/nfse.js": { "maxDuration": 60 }
+  }
+}

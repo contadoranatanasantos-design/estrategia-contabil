@@ -1,0 +1,410 @@
+// Estratégia Contábil — ponte entre o sistema e a API oficial da NFS-e Nacional (Sefin Nacional).
+//
+// Como funciona (nada sai daqui sem a Natana clicar em "Emitir" no sistema):
+//   1. O sistema manda o login dela (token) e o número da nota preparada.
+//   2. Com ESSE login, esta função lê no Supabase a nota, o perfil, o tomador e o certificado A1 do cliente.
+//      Nenhuma senha ou segredo fica guardado no Vercel.
+//   3. Monta a DPS no leiaute oficial v1.01, assina com o A1 do cliente e envia para a Receita (mTLS).
+//   4. Devolve o número e a chave da nota (ou o erro exato que a Receita apontou).
+//
+// Fontes oficiais (pasta NFSE_API\documentacao_oficial): Anexo I leiaute DPS v1.01, XSD v1.01,
+// manual da API dos contribuintes, página "APIs - Prod. Restrita e Produção" do gov.br/nfse.
+
+const https = require('https');
+const zlib = require('zlib');
+const crypto = require('crypto');
+const forge = require('node-forge');
+
+const SB_URL = 'https://kkfejhkxxgcyfdqjlysg.supabase.co';
+const SB_KEY = 'sb_publishable_KyMX7Ju85qr8Cq8IGpVfcg_Zl_isWEP';
+const VER_APLIC = 'EstrategiaContabil-1';
+const AMBIENTES = {
+  // Produção restrita = ambiente oficial de TESTES da Receita (nota sem valor fiscal).
+  restrita: { tpAmb: '2', sefin: 'https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional', adn: 'https://adn.producaorestrita.nfse.gov.br' },
+  producao: { tpAmb: '1', sefin: 'https://sefin.nfse.gov.br/SefinNacional', adn: 'https://adn.nfse.gov.br' }
+};
+const SERIE_TESTE = '900'; // série usada só nos testes, para não gastar a numeração de verdade
+
+class ErroNfse extends Error {
+  constructor(msg, status = 400, extra = {}) { super(msg); this.status = status; Object.assign(this, extra); }
+}
+
+// ---------- Utilidades de texto ----------
+const dig = s => String(s == null ? '' : s).replace(/\D/g, '');
+function esc(s) { // escape de texto igual ao da canonicalização C14N
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#xD;');
+}
+function limpo(s, max) { // tira quebras estranhas e espaços duplos; corta no tamanho do leiaute
+  const t = String(s == null ? '' : s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/[ \t]+/g, ' ').trim();
+  return max ? t.slice(0, max) : t;
+}
+function tag(nome, valor) { return valor === undefined || valor === null || valor === '' ? '' : `<${nome}>${esc(valor)}</${nome}>`; }
+function grupo(nome, conteudo) { return conteudo ? `<${nome}>${conteudo}</${nome}>` : ''; }
+function dinheiro(v) {
+  const n = Math.round(Number(v) * 100);
+  if (!Number.isFinite(n) || n <= 0) throw new ErroNfse('Valor da nota inválido.');
+  return (n / 100).toFixed(2);
+}
+
+// Data e hora de Maceió (UTC-3, sem horário de verão). Um minuto para trás evita o erro E0008
+// (a hora da DPS não pode ser depois da hora do processamento na Receita).
+function agoraMaceio() {
+  const d = new Date(Date.now() - 60 * 1000 - 3 * 3600 * 1000);
+  const iso = d.toISOString().slice(0, 19);
+  return { dhEmi: iso + '-03:00', data: iso.slice(0, 10) };
+}
+
+// ---------- Montagem da DPS (leiaute v1.01) ----------
+// dados = { tpAmb, serie, nDPS, cLocEmi, prestador:{cnpj, im, regime}, tomador:{...}, servico:{cTribNac, cTribMun, cNBS, descricao},
+//           valor, pTotTribSN, enviarIM }
+function idDps(d) {
+  return 'DPS' + d.cLocEmi + '2' + dig(d.prestador.cnpj).padStart(14, '0') + String(d.serie).padStart(5, '0') + String(d.nDPS).padStart(15, '0');
+}
+
+function montarInfDps(d) {
+  const p = d.prestador, t = d.tomador, s = d.servico;
+  const mei = p.regime === 'MEI';
+  if (!/^\d{7}$/.test(d.cLocEmi)) throw new ErroNfse('Código IBGE do município do cliente inválido.');
+  if (dig(p.cnpj).length !== 14) throw new ErroNfse('CNPJ do cliente inválido.');
+  if (dig(t.cnpj).length !== 14) throw new ErroNfse('CNPJ do tomador inválido.');
+  if (dig(t.cnpj) === dig(p.cnpj)) throw new ErroNfse('O tomador não pode ser o próprio cliente.');
+  if (!/^\d{7}$/.test(dig(t.cMun)) || !/^\d{8}$/.test(dig(t.cep))) throw new ErroNfse('Endereço do tomador incompleto (código do município ou CEP).');
+  if (!limpo(t.logradouro) || !limpo(t.bairro)) throw new ErroNfse('Endereço do tomador incompleto (logradouro ou bairro).');
+  if (!/^\d{6}$/.test(s.cTribNac)) throw new ErroNfse('Código de tributação nacional inválido.');
+  if (s.cTribMun && !/^\d{3}$/.test(s.cTribMun)) throw new ErroNfse('Código de tributação municipal inválido.');
+  if (s.cNBS && !/^\d{9}$/.test(s.cNBS)) throw new ErroNfse('Código NBS inválido.');
+  const desc = limpo(s.descricao, 2000);
+  if (!desc) throw new ErroNfse('A descrição do serviço está vazia.');
+  const { dhEmi, data } = d.agora || agoraMaceio();
+
+  const prest =
+    tag('CNPJ', dig(p.cnpj)) +
+    (d.enviarIM && limpo(p.im) ? tag('IM', limpo(p.im, 15)) : '') +
+    // E0121: quando o emitente é o próprio prestador, o nome NÃO vai na DPS.
+    grupo('regTrib',
+      tag('opSimpNac', mei ? '2' : '3') +
+      (mei ? '' : tag('regApTribSN', '1')) +   // E0166: ME/EPP informa o regime de apuração (1 = tudo pelo Simples)
+      tag('regEspTrib', '0'));                  // E0175: sem regime especial
+
+  const toma =
+    tag('CNPJ', dig(t.cnpj)) +
+    tag('xNome', limpo(t.nome, 300)) +
+    grupo('end',                                 // E0235: tomador com CNPJ exige endereço nacional
+      grupo('endNac', tag('cMun', dig(t.cMun)) + tag('CEP', dig(t.cep))) +
+      tag('xLgr', limpo(t.logradouro, 255)) +
+      tag('nro', limpo(t.numero, 60) || 'S/N') +
+      tag('xCpl', limpo(t.complemento, 156)) +
+      tag('xBairro', limpo(t.bairro, 60)));
+
+  const serv =
+    grupo('locPrest', tag('cLocPrestacao', d.cLocEmi)) +   // regra dela: local = município do prestador
+    grupo('cServ', tag('cTribNac', s.cTribNac) + tag('cTribMun', s.cTribMun) + tag('xDescServ', desc) + tag('cNBS', s.cNBS));
+
+  const valores =
+    grupo('vServPrest', tag('vServ', dinheiro(d.valor))) +
+    grupo('trib',
+      grupo('tribMun', tag('tribISSQN', '1') + tag('tpRetISSQN', '1')) +   // tributável; ISS NÃO retido. Sem pAliq (regra 509 do Anexo I)
+      grupo('totTrib', mei ? tag('indTotTrib', '0')                      // E0710: MEI não informa pTotTribSN
+                           : tag('pTotTribSN', Number(d.pTotTribSN).toFixed(2)))); // E0712: ME/EPP não informa indTotTrib
+
+  const corpo =
+    tag('tpAmb', d.tpAmb) + tag('dhEmi', dhEmi) + tag('verAplic', VER_APLIC) +
+    tag('serie', String(d.serie)) + tag('nDPS', String(d.nDPS)) + tag('dCompet', data) +
+    tag('tpEmit', '1') + tag('cLocEmi', d.cLocEmi) +
+    grupo('prest', prest) + grupo('toma', toma) + grupo('serv', serv) + grupo('valores', valores);
+  return { id: idDps(d), corpo, dhEmi, dCompet: data };
+}
+
+// ---------- Assinatura XMLDSig (enveloped, C14N, RSA-SHA256) ----------
+const NS_NFSE = 'http://www.sped.fazenda.gov.br/nfse';
+const NS_DS = 'http://www.w3.org/2000/09/xmldsig#';
+const C14N = 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315';
+
+function assinarDps(info, chave) {
+  // Forma canônica do infDPS: ele herda o xmlns do <DPS>, e a C14N escreve a declaração nele.
+  const infCanon = `<infDPS xmlns="${NS_NFSE}" Id="${info.id}">${info.corpo}</infDPS>`;
+  const digest = crypto.createHash('sha256').update(infCanon, 'utf8').digest('base64');
+  const signedInfoInterno =
+    `<CanonicalizationMethod Algorithm="${C14N}"></CanonicalizationMethod>` +
+    `<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"></SignatureMethod>` +
+    `<Reference URI="#${info.id}"><Transforms>` +
+    `<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"></Transform>` +
+    `<Transform Algorithm="${C14N}"></Transform></Transforms>` +
+    `<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"></DigestMethod>` +
+    `<DigestValue>${digest}</DigestValue></Reference>`;
+  const signedInfoCanon = `<SignedInfo xmlns="${NS_DS}">${signedInfoInterno}</SignedInfo>`;
+  const assinatura = crypto.createSign('RSA-SHA256').update(signedInfoCanon, 'utf8').sign(chave.keyPem, 'base64');
+  return `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<DPS xmlns="${NS_NFSE}" versao="1.01"><infDPS Id="${info.id}">${info.corpo}</infDPS>` +
+    `<Signature xmlns="${NS_DS}"><SignedInfo>${signedInfoInterno}</SignedInfo>` +
+    `<SignatureValue>${assinatura}</SignatureValue>` +
+    `<KeyInfo><X509Data><X509Certificate>${chave.certB64}</X509Certificate></X509Data></KeyInfo></Signature></DPS>`;
+}
+
+// ---------- Certificado A1 (.pfx) ----------
+function lerPfx(buffer, senha) {
+  let p12;
+  try {
+    const asn1 = forge.asn1.fromDer(forge.util.createBuffer(buffer.toString('binary')));
+    p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, senha || '');
+  } catch (e) {
+    throw new ErroNfse('Não consegui abrir o certificado A1: a senha guardada no sistema pode estar errada ou o arquivo não é um .pfx válido.');
+  }
+  const keys = [].concat(...[forge.pki.oids.pkcs8ShroudedKeyBag, forge.pki.oids.keyBag].map(t => p12.getBags({ bagType: t })[t] || []));
+  const certs = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || [];
+  if (!keys.length || !certs.length) throw new ErroNfse('O arquivo do certificado não tem a chave privada.');
+  const key = keys[0].key;
+  // O certificado do titular é o que corresponde à chave privada.
+  const titular = certs.find(c => c.cert && c.cert.publicKey && c.cert.publicKey.n && c.cert.publicKey.n.equals(key.n)) || certs[0];
+  const cert = titular.cert;
+  const cadeia = certs.filter(c => c !== titular).map(c => forge.pki.certificateToPem(c.cert));
+  const der = forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes();
+  const cnSujeito = (cert.subject.getField('CN') || {}).value || '';
+  return {
+    keyPem: forge.pki.privateKeyToPem(key),
+    certPem: forge.pki.certificateToPem(cert),
+    cadeiaPem: cadeia.join(''),
+    certB64: forge.util.encode64(der),
+    validoDe: cert.validity.notBefore,
+    validoAte: cert.validity.notAfter,
+    titular: cnSujeito,
+    cnpj: (cnSujeito.match(/:(\d{14})\s*$/) || [])[1] || null
+  };
+}
+
+// ---------- Chamadas HTTPS com o certificado do cliente (mTLS) ----------
+function chamar(url, { method = 'GET', body = null, chave, accept = 'application/json', timeout = 45000 }) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const headers = { Accept: accept };
+    if (body) { headers['Content-Type'] = 'application/json'; headers['Content-Length'] = Buffer.byteLength(body); }
+    const req = https.request({
+      method, hostname: u.hostname, path: u.pathname + u.search, headers,
+      key: chave.keyPem, cert: chave.certPem + chave.cadeiaPem, timeout
+    }, res => {
+      const partes = [];
+      res.on('data', c => partes.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buffer: Buffer.concat(partes) }));
+    });
+    req.on('timeout', () => req.destroy(new Error('TEMPO_ESGOTADO')));
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+function json(r) { try { return JSON.parse(r.buffer.toString('utf8') || '{}'); } catch (e) { return { texto: r.buffer.toString('utf8').slice(0, 1000) }; } }
+function errosDa(resp) {
+  const lista = resp.erros || resp.Erros || resp.erro || resp.Erro || [];
+  return (Array.isArray(lista) ? lista : [lista]).filter(Boolean).map(e => ({
+    codigo: e.Codigo || e.codigo || '', descricao: e.Descricao || e.descricao || e.mensagem || '', complemento: e.Complemento || e.complemento || ''
+  }));
+}
+function textoErros(lista) { return lista.map(e => `${e.codigo} ${e.descricao}${e.complemento ? ' (' + e.complemento + ')' : ''}`.trim()).join(' | '); }
+function campoXml(xml, nome) { const m = String(xml).match(new RegExp(`<${nome}>([^<]*)</${nome}>`)); return m ? m[1] : null; }
+
+async function enviarDps(amb, xmlAssinado, chave) {
+  const corpo = JSON.stringify({ dpsXmlGZipB64: zlib.gzipSync(Buffer.from(xmlAssinado, 'utf8')).toString('base64') });
+  const r = await chamar(`${AMBIENTES[amb].sefin}/nfse`, { method: 'POST', body: corpo, chave });
+  const resp = json(r);
+  if (r.status >= 200 && r.status < 300 && (resp.chaveAcesso || resp.ChaveAcesso)) {
+    const xmlNfse = resp.nfseXmlGZipB64 ? zlib.gunzipSync(Buffer.from(resp.nfseXmlGZipB64, 'base64')).toString('utf8') : '';
+    return { ok: true, chave: resp.chaveAcesso || resp.ChaveAcesso, numero: campoXml(xmlNfse, 'nNFSe'), xmlNfse, alertas: resp.alertas || resp.Alertas || [] };
+  }
+  return { ok: false, http: r.status, erros: errosDa(resp), bruto: resp };
+}
+
+async function baixarDanfse(amb, chaveAcesso, chave) {
+  try {
+    const r = await chamar(`${AMBIENTES[amb].adn}/danfse/${chaveAcesso}`, { chave, accept: 'application/pdf', timeout: 30000 });
+    if (r.status === 200 && r.buffer.slice(0, 4).toString() === '%PDF') return r.buffer.toString('base64');
+    return null;
+  } catch (e) { return null; }
+}
+
+// DPS já virou nota? (HEAD /dps/{id}) — usado antes de reenviar, para nunca emitir em dobro.
+async function dpsJaEmitida(amb, id, chave) {
+  const r = await chamar(`${AMBIENTES[amb].sefin}/dps/${id}`, { method: 'HEAD', chave, timeout: 20000 });
+  if (r.status === 200) {
+    const g = await chamar(`${AMBIENTES[amb].sefin}/dps/${id}`, { chave, timeout: 20000 });
+    const j = json(g);
+    return { emitida: true, chave: j.chaveAcesso || j.ChaveAcesso || null };
+  }
+  if (r.status === 404) return { emitida: false };
+  throw new ErroNfse(`Não consegui confirmar na Receita se a nota anterior foi emitida (HTTP ${r.status}). Nada foi reenviado.`, 409);
+}
+async function consultarNfse(amb, chaveAcesso, chave) {
+  const r = await chamar(`${AMBIENTES[amb].sefin}/nfse/${chaveAcesso}`, { chave });
+  const j = json(r);
+  const xml = j.nfseXmlGZipB64 ? zlib.gunzipSync(Buffer.from(j.nfseXmlGZipB64, 'base64')).toString('utf8') : '';
+  return { xmlNfse: xml, numero: campoXml(xml, 'nNFSe') };
+}
+
+// ---------- Supabase (sempre com o login dela) ----------
+async function sb(token, caminho, { method = 'GET', body } = {}) {
+  const r = await fetch(`${SB_URL}/rest/v1/${caminho}`, {
+    method, headers: { apikey: SB_KEY, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const txt = await r.text();
+  if (!r.ok) throw new ErroNfse(`O banco recusou (${r.status}): ${txt.slice(0, 200)}`, 502);
+  return txt ? JSON.parse(txt) : null;
+}
+async function usuarioLogado(token) {
+  const r = await fetch(`${SB_URL}/auth/v1/user`, { headers: { apikey: SB_KEY, Authorization: 'Bearer ' + token } });
+  if (!r.ok) throw new ErroNfse('Login expirado. Saia e entre de novo no sistema.', 401);
+  return r.json();
+}
+async function baixarCertificado(token, clienteId) {
+  const linhas = await sb(token, `certificados?cliente_id=eq.${clienteId}&select=storage_path,senha,data_vencimento,nome_arquivo&order=created_at.desc&limit=1`).catch(() => null)
+    || await sb(token, `certificados?cliente_id=eq.${clienteId}&select=storage_path,senha,data_vencimento,nome_arquivo&limit=1`);
+  const c = Array.isArray(linhas) && linhas[0];
+  if (!c) throw new ErroNfse('Este cliente não tem certificado A1 guardado no sistema.');
+  if (!/\.(pfx|p12)$/i.test(c.nome_arquivo || '')) throw new ErroNfse('O certificado guardado não é um A1 (.pfx).');
+  const r = await fetch(`${SB_URL}/storage/v1/object/certificados/${c.storage_path}`, { headers: { apikey: SB_KEY, Authorization: 'Bearer ' + token } });
+  if (!r.ok) throw new ErroNfse('Não consegui baixar o arquivo do certificado do armazenamento.', 502);
+  const chave = lerPfx(Buffer.from(await r.arrayBuffer()), c.senha);
+  const agora = new Date();
+  if (chave.validoAte < agora) throw new ErroNfse(`O certificado A1 venceu em ${chave.validoAte.toLocaleDateString('pt-BR')}.`);
+  if (chave.validoDe > agora) throw new ErroNfse('O certificado A1 ainda não está válido.');
+  return chave;
+}
+
+// Junta tudo o que a DPS precisa a partir da nota preparada no sistema.
+async function carregarNota(token, emissaoId) {
+  const [e] = await sb(token, `nfse_emissoes?id=eq.${emissaoId}&select=*`);
+  if (!e) throw new ErroNfse('Nota não encontrada.', 404);
+  if (!e.tomador_id) throw new ErroNfse('Escolha o tomador desta nota antes.');
+  const [[cl], [perfil], [tom]] = await Promise.all([
+    sb(token, `clientes?id=eq.${e.cliente_id}&select=id,razao_social,cnpj,inscricao_municipal`),
+    sb(token, `nfse_perfis?cliente_id=eq.${e.cliente_id}&select=*`),
+    sb(token, `nfse_tomadores?id=eq.${e.tomador_id}&select=*`)
+  ]);
+  if (!cl) throw new ErroNfse('Cliente não encontrado.');
+  if (!perfil || !perfil.conferido_em) throw new ErroNfse('O perfil da nota deste cliente ainda não foi conferido.');
+  if (!tom) throw new ErroNfse('Tomador não encontrado.');
+  if (tom.tipo_descricao === 'comissao_premio_total') {
+    // Exigência do Atacadão: o "VALOR TOTAL DA NF" da descrição tem que ser o valor da nota.
+    const m = String(e.descricao || '').match(/VALOR TOTAL DA NF:\s*([\d.]+,\d{2})/i);
+    const total = m ? Number(m[1].replace(/\./g, '').replace(',', '.')) : NaN;
+    if (!(Math.abs(total - Number(e.valor)) < 0.005)) throw new ErroNfse('O "VALOR TOTAL DA NF" da descrição não bate com o valor da nota.');
+  }
+  return {
+    e, cl, perfil, tom,
+    dados: {
+      cLocEmi: perfil.c_mun,
+      prestador: { cnpj: cl.cnpj, im: cl.inscricao_municipal, regime: perfil.regime },
+      tomador: { cnpj: tom.cnpj, nome: tom.nome, cMun: tom.c_mun, cep: tom.cep, logradouro: tom.logradouro, numero: tom.numero, complemento: tom.complemento, bairro: tom.bairro },
+      servico: { cTribNac: e.c_trib_nac, cTribMun: e.c_trib_mun || perfil.c_trib_mun || '', cNBS: e.c_nbs, descricao: e.descricao },
+      valor: e.valor, pTotTribSN: e.p_tot_trib_sn
+    }
+  };
+}
+
+// Monta, assina e envia. Se a Receita pedir a inscrição municipal (E0116), reenvia uma vez com ela
+// (a DPS recusada não vira nota, então o mesmo número pode ser usado de novo).
+async function montarEnviar(amb, dados, chave) {
+  let info = montarInfDps({ ...dados, enviarIM: false });
+  let res = await enviarDps(amb, assinarDps(info, chave), chave);
+  if (!res.ok && res.erros.some(x => x.codigo === 'E0116') && dig(dados.prestador.im)) {
+    info = montarInfDps({ ...dados, enviarIM: true });
+    res = await enviarDps(amb, assinarDps(info, chave), chave);
+  }
+  return { info, res };
+}
+
+// ---------- Ações ----------
+async function acaoTestarCertificado(token, { cliente_id }) {
+  const chave = await baixarCertificado(token, cliente_id);
+  const [cl] = await sb(token, `clientes?id=eq.${cliente_id}&select=cnpj`);
+  return { ok: true, titular: chave.titular, valido_ate: chave.validoAte, cnpj_certificado: chave.cnpj, cnpj_confere: !chave.cnpj || chave.cnpj === dig(cl && cl.cnpj) };
+}
+
+// TESTE no ambiente oficial de testes (produção restrita): não mexe na nota, não gasta numeração.
+async function acaoTestar(token, { emissao_id }) {
+  const { e, dados } = await carregarNota(token, emissao_id);
+  const chave = await baixarCertificado(token, e.cliente_id);
+  dados.tpAmb = AMBIENTES.restrita.tpAmb;
+  dados.serie = SERIE_TESTE;
+  dados.nDPS = '9' + String(Date.now()).slice(-11); // número único só para o teste (não pode começar com 0)
+  const { info, res } = await montarEnviar('restrita', dados, chave);
+  if (!res.ok) return { ok: false, ambiente: 'teste', id_dps: info.id, http: res.http, erros: res.erros, mensagem: textoErros(res.erros) || JSON.stringify(res.bruto).slice(0, 500) };
+  const pdf = await baixarDanfse('restrita', res.chave, chave);
+  return { ok: true, ambiente: 'teste', chave: res.chave, numero: res.numero, alertas: res.alertas, pdf_b64: pdf };
+}
+
+// EMISSÃO DE VERDADE: só nota "conferida" por ela. Trava contra clique duplo e contra emissão em dobro.
+async function acaoEmitir(token, { emissao_id }) {
+  const { e, dados } = await carregarNota(token, emissao_id);
+  if (!e.conferida_em || !['conferida', 'erro'].includes(e.situacao)) throw new ErroNfse(e.situacao === 'emitida' ? 'Esta nota já foi emitida.' : 'A nota precisa estar conferida para emitir.', 409);
+  const trava = await sb(token, `nfse_emissoes?id=eq.${e.id}&situacao=in.(conferida,erro)`, { method: 'PATCH', body: { situacao: 'enviando', erro: null } });
+  if (!Array.isArray(trava) || !trava.length) throw new ErroNfse('Esta nota já está sendo enviada.', 409);
+  let chave;
+  try {
+    chave = await baixarCertificado(token, e.cliente_id);
+    let serie = e.serie, nDPS = e.ndps;
+    if (!nDPS) {
+      nDPS = await sb(token, 'rpc/reservar_ndps', { method: 'POST', body: { p_cliente: e.cliente_id } });
+      if (!nDPS) throw new ErroNfse('Não consegui reservar o número da DPS (perfil do cliente).');
+      serie = dados.serie || (await sb(token, `nfse_perfis?cliente_id=eq.${e.cliente_id}&select=serie`))[0].serie || '1';
+      await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { serie, ndps: nDPS } });
+    } else {
+      // Já tentou antes: pergunta à Receita se aquela DPS virou nota (evita nota em dobro).
+      const id = idDps({ cLocEmi: dados.cLocEmi, prestador: dados.prestador, serie, nDPS });
+      const ja = await dpsJaEmitida('producao', id, chave);
+      if (ja.emitida && ja.chave) {
+        const c = await consultarNfse('producao', ja.chave, chave);
+        await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { situacao: 'emitida', chave_acesso: ja.chave, numero_nfse: c.numero, xml_nfse: c.xmlNfse, emitida_em: new Date().toISOString(), erro: null } });
+        const pdf = await baixarDanfse('producao', ja.chave, chave);
+        return { ok: true, recuperada: true, chave: ja.chave, numero: c.numero, pdf_b64: pdf };
+      }
+    }
+    Object.assign(dados, { tpAmb: AMBIENTES.producao.tpAmb, serie, nDPS });
+    const { res } = await montarEnviar('producao', dados, chave);
+    if (!res.ok) {
+      const msg = textoErros(res.erros) || `Receita respondeu HTTP ${res.http}: ${JSON.stringify(res.bruto).slice(0, 400)}`;
+      await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { situacao: 'erro', erro: msg } });
+      return { ok: false, erros: res.erros, mensagem: msg };
+    }
+    await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { situacao: 'emitida', chave_acesso: res.chave, numero_nfse: res.numero, xml_nfse: res.xmlNfse, emitida_em: new Date().toISOString(), erro: null } });
+    const pdf = await baixarDanfse('producao', res.chave, chave);
+    return { ok: true, chave: res.chave, numero: res.numero, alertas: res.alertas, pdf_b64: pdf };
+  } catch (err) {
+    // Resultado incerto (ex.: a conexão caiu): fica como "erro"; no próximo clique a Receita é consultada antes de reenviar.
+    const msg = err.message === 'TEMPO_ESGOTADO' ? 'A Receita demorou para responder. Clique em Emitir de novo: antes de reenviar, o sistema confere se a nota já saiu.' : err.message;
+    await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { situacao: 'erro', erro: msg } }).catch(() => {});
+    throw new ErroNfse(msg, err.status || 502);
+  }
+}
+
+// Baixa de novo o PDF (DANFSe) de uma nota já emitida.
+async function acaoPdf(token, { emissao_id }) {
+  const [e] = await sb(token, `nfse_emissoes?id=eq.${emissao_id}&select=cliente_id,chave_acesso,situacao`);
+  if (!e || e.situacao !== 'emitida' || !e.chave_acesso) throw new ErroNfse('Esta nota ainda não foi emitida.');
+  const chave = await baixarCertificado(token, e.cliente_id);
+  const pdf = await baixarDanfse('producao', e.chave_acesso, chave);
+  if (!pdf) throw new ErroNfse('A Receita não entregou o PDF agora. Tente de novo em alguns minutos.', 502);
+  return { ok: true, pdf_b64: pdf };
+}
+
+const ACOES = { testar_certificado: acaoTestarCertificado, testar: acaoTestar, emitir: acaoEmitir, pdf: acaoPdf };
+
+module.exports = async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method !== 'POST') { res.status(405).json({ ok: false, mensagem: 'Use POST.' }); return; }
+  try {
+    const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!token) throw new ErroNfse('Faça login no sistema.', 401);
+    await usuarioLogado(token);
+    const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+    const acao = ACOES[body.acao];
+    if (!acao) throw new ErroNfse('Ação desconhecida.');
+    res.status(200).json(await acao(token, body));
+  } catch (err) {
+    res.status(err.status || 500).json({ ok: false, mensagem: err.message || 'Erro inesperado.' });
+  }
+};
+// Exporta as peças para o teste local (não muda nada no Vercel).
+module.exports.montarInfDps = montarInfDps;
+module.exports.assinarDps = assinarDps;
+module.exports.lerPfx = lerPfx;
+module.exports.idDps = idDps;

@@ -6523,7 +6523,11 @@ async function excluirPrint(id) {
 // ===== NOTAS FISCAIS (NFS-e Nacional): modelos, tomadores e perfil de cada cliente =====
 // Nada aqui emite nota. Esta tela só guarda "como a nota de cada cliente deve sair".
 // O CNAE não vai na nota (o leiaute nacional não tem esse campo): ele só serve para sugerir o modelo.
-let abaNfse = 'perfis', filtroNfse = 'todos';
+let abaNfse = 'emitir', filtroNfse = 'todos';
+// Emissão DE VERDADE só depois que o teste no ambiente oficial de testes da Receita passar.
+// Enquanto for false, a tela só mostra "Testar na Receita" (nota sem valor fiscal).
+const NFSE_PRODUCAO_LIBERADA = false;
+const NFSE_API = (/^https?:$/.test(location.protocol) && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? location.origin : 'https://estrategia-contabil-phi.vercel.app') + '/api/nfse';
 const ibgePorUf = {};
 function nfDig(s) { return String(s || '').replace(/\D/g, ''); }
 function nfSemAcento(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim(); }
@@ -6559,6 +6563,17 @@ function nfseCert(clienteId) {
   return 'ok';
 }
 const NFSE_CERT_ROT = { ok: ['badge-success', 'A1 ok'], vencido: ['badge-danger', 'A1 vencido'], sem: ['badge-danger', 'sem certificado'], naoA1: ['badge-warning', 'não é A1 (.pfx)'] };
+// Código de tributação MUNICIPAL: hoje só Maceió exige. Lá, representante de alimentos, bebidas e fumo = 010
+// (visto na nota nacional do Pedro, 27/11/2026). Para outros grupos em Maceió, não chuta: fica em branco.
+const NFSE_CTRIBMUN_PADRAO = { '2704302': { '4617600': '010' } };
+function nfseCTribMunSugerido(cMun, modeloId) {
+  const porCnae = NFSE_CTRIBMUN_PADRAO[cMun];
+  if (!porCnae) return '';
+  const modelo = (window._nfse.modelos || []).find(m => m.id === modeloId);
+  const cnaes = String(modelo?.cnaes || '').split(',');
+  for (const [cnae, cod] of Object.entries(porCnae)) if (cnaes.includes(cnae)) return cod;
+  return '';
+}
 function nfseRegimePadrao(cl) { return /MEI/i.test(cl.regime || '') ? 'MEI' : 'ME_EPP'; }
 
 // O que falta para o perfil poder ser conferido (bloqueia) e o que só merece atenção (avisa).
@@ -6567,7 +6582,6 @@ function nfseSituacao(cl, p) {
   const bloqueios = [], avisos = [];
   if (nfDig(cl.cnpj).length !== 14) bloqueios.push('cliente sem CNPJ no cadastro');
   if (!p.modelo_id) bloqueios.push(nfseModeloSugerido(cl) ? 'modelo da nota não escolhido' : 'o CNAE do cliente não bate com nenhum modelo');
-  if (!p.tomador_padrao_id) bloqueios.push('tomador padrão não escolhido');
   if (!/^\d{7}$/.test(p.c_mun || '')) bloqueios.push('código IBGE do município do cliente');
   if (!p.regime) bloqueios.push('regime (Simples ou MEI)');
   const cert = nfseCert(cl.id);
@@ -6577,13 +6591,15 @@ function nfseSituacao(cl, p) {
 
 async function pagNfse() {
   const c = document.getElementById('content');
-  const [modelos, tomadores, perfis, obrigs, clientes, certs] = await Promise.all([
+  const [modelos, tomadores, perfis, obrigs, clientes, certs, envios, emissoes] = await Promise.all([
     api('nfse_modelos?order=nome'),
     api('nfse_tomadores?order=nome'),
     api('nfse_perfis?select=*'),
     api('obrigacoes?nome=ilike.*EMISS*NOTA*&select=id'),
-    api('clientes?select=id,razao_social,cnpj,inscricao_municipal,regime,cnae_codigo,cnae_descricao,municipio,uf,status&order=razao_social'),
-    api('certificados?select=id,cliente_id,nome_arquivo,storage_path,data_vencimento')
+    api('clientes?select=id,razao_social,cnpj,inscricao_municipal,regime,cnae_codigo,cnae_descricao,logradouro,numero_endereco,complemento,bairro,cep,municipio,uf,status&order=razao_social'),
+    api('certificados?select=id,cliente_id,nome_arquivo,storage_path,data_vencimento'),
+    api(`envios_print?mes=eq.${mesSel}&ano=eq.${anoSel}&order=created_at`),
+    api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&select=id,cliente_id,envio_print_id,mes,ano,tomador_id,c_trib_nac,c_trib_mun,c_nbs,p_tot_trib_sn,descricao,valor,situacao,serie,ndps,chave_acesso,numero_nfse,erro,conferida_em,emitida_em,created_at&order=created_at`)
   ]);
   if (!Array.isArray(modelos) || !Array.isArray(tomadores) || !Array.isArray(perfis)) {
     c.innerHTML = `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-database-off"></i>Falta preparar o banco para esta tela.<br><br>Rode no Supabase (SQL Editor) o arquivo <strong>adicionar_emissao_nfse.sql</strong> e depois volte aqui.</div></div></div>`;
@@ -6595,19 +6611,27 @@ async function pagNfse() {
   const perfilPor = Object.fromEntries(perfis.map(p => [p.cliente_id, p]));
   const certPor = Object.fromEntries((Array.isArray(certs) ? certs : []).map(x => [x.cliente_id, x]));
   const lista = (Array.isArray(clientes) ? clientes : []).filter(cl => perfilPor[cl.id] || (naTarefa.has(cl.id) && (cl.status || 'Ativo') === 'Ativo'));
-  window._nfse = { modelos, tomadores, perfilPor, certPor, lista };
+  const todosClientes = Array.isArray(clientes) ? clientes : [];
+  window._nfse = { modelos, tomadores, perfilPor, certPor, lista, todosClientes,
+    envios: Array.isArray(envios) ? envios : [], emissoes: Array.isArray(emissoes) ? emissoes : [], obrigIds: idsObrig };
 
   c.innerHTML = `
     <div class="page-header">
-      <div class="page-header-title">Notas Fiscais — configuração</div>
+      <div class="page-header-title">Notas Fiscais — ${meses[mesSel]} ${anoSel}</div>
+      <div style="display:flex;gap:8px">
+        <select onchange="mesSel=parseInt(this.value);pagNfse()" style="height:36px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
+          ${meses.map((m,i)=>`<option value="${i}" ${i===mesSel?'selected':''}>${m}</option>`).join('')}
+        </select>
+        <input type="number" value="${anoSel}" onchange="anoSel=parseInt(this.value);pagNfse()" style="height:36px;width:80px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
+      </div>
     </div>
     <div class="card"><div class="card-body" style="font-size:13px;color:#4B5563;line-height:1.6">
-      Aqui fica <strong>como a nota de cada cliente deve sair</strong>. Nada é emitido nesta tela.
-      Ordem: 1) confira os <strong>modelos</strong> (códigos da nota), 2) cadastre os <strong>tomadores</strong> (Atacadão, Andrade, Meta, Mafrios...),
-      3) passe cliente por cliente em <strong>Perfis</strong> e clique em <em>Perfil conferido</em>. Só cliente com perfil conferido poderá emitir.
+      Cada print de comissão que chega vira uma <strong>prévia da nota</strong> em <em>Emitir notas do mês</em>. Nada sai sem você conferir e clicar.
+      Para um cliente entrar: 1) <strong>modelos</strong> (códigos da nota), 2) <strong>tomadores</strong> (Atacadão, Andrade, Meta, Mafrios...),
+      3) o <strong>perfil</strong> dele conferido (aba Perfis).
     </div></div>
     <div style="display:flex;gap:6px;margin-bottom:12px">
-      ${[['perfis', 'ti-users', 'Perfis dos clientes'], ['tomadores', 'ti-building-store', 'Tomadores'], ['modelos', 'ti-file-settings', 'Modelos de nota']].map(([id, ic, rot]) =>
+      ${[['emitir', 'ti-send', 'Emitir notas do mês'], ['perfis', 'ti-users', 'Perfis dos clientes'], ['tomadores', 'ti-building-store', 'Tomadores'], ['modelos', 'ti-file-settings', 'Modelos de nota']].map(([id, ic, rot]) =>
         `<button class="btn ${abaNfse === id ? 'btn-navy' : ''}" data-aba-nfse="${id}" onclick="abaNfse='${id}';renderNfse()"><i class="ti ${ic}"></i> ${rot}</button>`).join('')}
     </div>
     <div id="nfse-corpo"></div>
@@ -6619,7 +6643,290 @@ function renderNfse() {
   document.querySelectorAll('[data-aba-nfse]').forEach(b => b.classList.toggle('btn-navy', b.dataset.abaNfse === abaNfse));
   if (abaNfse === 'tomadores') return renderNfseTomadores();
   if (abaNfse === 'modelos') return renderNfseModelos();
+  if (abaNfse === 'emitir') return renderNfseEmitir();
   renderNfsePerfis();
+}
+
+// ===== Emitir notas do mês: prévia a partir do print, conferência, teste e emissão =====
+const NFSE_SIT = { preparada: ['badge-warning', 'Falta conferir'], conferida: ['badge-info', 'Conferida'], enviando: ['badge-navy', 'Enviando...'], emitida: ['badge-success', 'Emitida'], erro: ['badge-danger', 'Erro'] };
+function nfseMesAnterior(mes, ano) { const m = (mes + 11) % 12; return `${meses[m].toLowerCase()} de ${mes === 0 ? ano - 1 : ano}`; }
+function nfseDescricao(tom, envio, mes, ano) {
+  if (!tom) return '';
+  if (tom.tipo_descricao === 'comissao_premio_total')
+    return `VALOR DA COMISSÃO: ${valorNF(envio?.comissao)}\nVALOR DO PREMIO: ${valorNF(envio?.premio)}\nVALOR TOTAL DA NF: ${valorNF(envio?.total)}`;
+  return String(tom.descricao_padrao || 'Nota fiscal referente à comissão do mês de {mes}').replace(/\{mes\}/g, nfseMesAnterior(mes, ano));
+}
+function nfseClienteDe(id) { return (window._nfse.todosClientes || []).find(c => c.id === id) || {}; }
+
+// Cria a prévia (situação "preparada") para cada print recebido de cliente com perfil conferido. Não emite nada.
+async function prepararNotasNfse() {
+  // Uma preparação de cada vez (o banco também tem trava: um print = no máximo uma nota).
+  if (window._nfsePreparando) return window._nfsePreparando;
+  window._nfsePreparando = prepararNotasNfseAgora().finally(() => { window._nfsePreparando = null; });
+  return window._nfsePreparando;
+}
+async function prepararNotasNfseAgora() {
+  const { envios, emissoes, perfilPor, modelos, tomadores } = window._nfse;
+  const jaTem = new Set(emissoes.map(e => e.envio_print_id));
+  let criadas = 0;
+  for (const env of envios) {
+    if (env.status === 'emitida' || jaTem.has(env.id)) continue;
+    const p = perfilPor[env.cliente_id];
+    if (!p || !p.conferido_em) continue;
+    const modelo = modelos.find(m => m.id === p.modelo_id);
+    const tom = tomadores.find(t => t.id === p.tomador_padrao_id);
+    if (!modelo) continue;
+    // Sem tomador padrão: a prévia nasce sem tomador e ela escolhe na hora.
+    const res = await api('nfse_emissoes', 'POST', {
+      cliente_id: env.cliente_id, envio_print_id: env.id, mes: env.mes, ano: env.ano, tomador_id: tom ? tom.id : null,
+      c_trib_nac: modelo.c_trib_nac, c_trib_mun: p.c_trib_mun || nfseCTribMunSugerido(p.c_mun, p.modelo_id) || null, c_nbs: modelo.c_nbs,
+      p_tot_trib_sn: p.regime === 'MEI' ? null : modelo.p_tot_trib_sn,
+      descricao: nfseDescricao(tom, env, env.mes, env.ano), valor: env.total, situacao: 'preparada'
+    });
+    if (Array.isArray(res) && res[0]) { emissoes.push(res[0]); criadas++; }
+  }
+  return criadas;
+}
+
+async function renderNfseEmitir() {
+  const corpo = document.getElementById('nfse-corpo');
+  await prepararNotasNfse();
+  const { envios, emissoes, perfilPor, tomadores } = window._nfse;
+  const comNota = new Set(emissoes.map(e => e.envio_print_id));
+  const semPerfil = envios.filter(env => env.status !== 'emitida' && !comNota.has(env.id) && !(perfilPor[env.cliente_id] || {}).conferido_em);
+  const conferidas = emissoes.filter(e => e.situacao === 'conferida');
+  const total = lista => lista.reduce((s, e) => s + Number(e.valor || 0), 0);
+  const conta = s => emissoes.filter(e => e.situacao === s).length;
+  corpo.innerHTML = `
+    ${NFSE_PRODUCAO_LIBERADA ? '' : `<div class="card" style="border-left:4px solid var(--warning)"><div class="card-body" style="font-size:13px;color:#92400E;line-height:1.6">
+      <strong>Modo de teste.</strong> Por enquanto só aparece o botão <strong>Testar na Receita</strong>: ele manda a nota para o ambiente oficial de testes da Receita (produção restrita), que valida tudo, mas a nota <strong>não tem valor fiscal</strong> e não muda nada aqui. A emissão de verdade é liberada depois que o teste passar.
+    </div></div>`}
+    <div class="grid-4">
+      <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Falta conferir</div><div class="metric-value">${conta('preparada')}</div></div>
+      <div class="metric"><div class="metric-label">Conferidas</div><div class="metric-value">${conferidas.length}</div><div class="metric-sub">R$ ${valorNF(total(conferidas))}</div></div>
+      <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Emitidas</div><div class="metric-value">${conta('emitida')}</div></div>
+      <div class="metric" style="border-left-color:var(--danger)"><div class="metric-label">Com erro</div><div class="metric-value">${conta('erro')}</div></div>
+    </div>
+    ${semPerfil.length ? `<div class="card"><div class="card-body" style="font-size:13px">
+      <strong>${semPerfil.length} print(s) esperando o perfil do cliente ser conferido:</strong>
+      ${semPerfil.map(env => `<span style="display:inline-flex;gap:6px;align-items:center;margin:4px 8px 0 0">${escaparTexto(nfseClienteDe(env.cliente_id).razao_social || '?')} (R$ ${valorNF(env.total)}) <button class="btn btn-sm" onclick="abaNfse='perfis';renderNfse();abrirPerfilNfse('${env.cliente_id}')">Conferir perfil</button></span>`).join('')}
+    </div></div>` : ''}
+    ${NFSE_PRODUCAO_LIBERADA && conferidas.length ? `<div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="btn btn-success" onclick="emitirLoteNfse()"><i class="ti ti-send"></i> Emitir as ${conferidas.length} conferidas (R$ ${valorNF(total(conferidas))})</button></div>` : ''}
+    ${emissoes.length ? emissoes.map(e => cartaoNotaNfse(e)).join('') : `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-inbox"></i>Nenhum print de ${meses[mesSel]} pronto para virar nota.<br>Os prints chegam pelo link do cliente (tela Prints de Comissão).</div></div></div>`}`;
+}
+
+function cartaoNotaNfse(e) {
+  const { tomadores, perfilPor, envios } = window._nfse;
+  const cl = nfseClienteDe(e.cliente_id);
+  const p = perfilPor[e.cliente_id] || {};
+  const env = envios.find(x => x.id === e.envio_print_id);
+  const sit = NFSE_SIT[e.situacao] || ['', e.situacao];
+  const travada = ['enviando', 'emitida'].includes(e.situacao);
+  const mun = p.c_mun === '2704302' ? 'Maceió' : (cl.municipio || p.c_mun || '');
+  return `<div class="card" id="nfse-nota-${e.id}" style="${e.situacao === 'emitida' ? 'opacity:.85' : ''}">
+    <div class="card-header" style="flex-wrap:wrap;gap:8px">
+      <div><div class="card-title">${escaparTexto(cl.razao_social || '?')}</div><div style="font-size:11px;color:#9CA3AF">${nfCnpj(cl.cnpj)}${env ? ` · print enviado em ${new Date(env.created_at).toLocaleDateString('pt-BR')}` : ''}</div></div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <strong style="font-size:18px">R$ ${valorNF(e.valor)}</strong>
+        <span class="badge ${sit[0]}">${sit[1]}${e.situacao === 'emitida' && e.numero_nfse ? ' nº ' + escaparTexto(e.numero_nfse) : ''}</span>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="grid-2" style="gap:10px">
+        <div class="field" style="margin:0"><label>Tomador</label>
+          <select ${travada ? 'disabled' : ''} onchange="trocarTomadorNfse('${e.id}', this.value)" style="${e.tomador_id ? '' : 'border-color:var(--warning)'}">
+            ${e.tomador_id ? '' : '<option value="" selected>— escolha o tomador desta nota —</option>'}
+            ${tomadores.map(t => `<option value="${t.id}" ${t.id === e.tomador_id ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}
+            <option value="__novo">+ Outro tomador (cadastrar pelo CNPJ)</option>
+          </select></div>
+        <div style="font-size:12px;color:#4B5563;line-height:1.7;padding-top:18px">
+          Código ${nfCTrib(e.c_trib_nac)} / ${e.c_trib_mun || '-'} · NBS ${nfNbs(e.c_nbs)}<br>
+          Local da prestação: ${escaparTexto(mun)} · ISS não retido · ${p.regime === 'MEI' ? 'MEI' : 'Simples ' + String(e.p_tot_trib_sn ?? '').replace('.', ',') + '%'} · Competência: data da emissão
+        </div>
+      </div>
+      <div class="field" style="margin:10px 0 0"><label>Descrição do serviço</label>
+        <textarea ${travada ? 'disabled' : ''} rows="3" onchange="salvarDescricaoNfse('${e.id}', this.value)">${escaparTexto(e.descricao || '')}</textarea></div>
+      ${e.erro ? `<div style="margin-top:8px;background:#FEE2E2;color:#991B1B;border-radius:8px;padding:8px 12px;font-size:12.5px"><strong>A Receita (ou o sistema) apontou:</strong> ${escaparTexto(e.erro)}</div>` : ''}
+      <div id="nfse-teste-${e.id}"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
+        ${env ? `<button class="btn btn-sm" onclick="verPrintNfse('${env.id}')"><i class="ti ti-eye"></i> Ver print</button>` : ''}
+        ${travada ? '' : !e.tomador_id ? '<span style="margin-left:auto;font-size:12px;color:#92400E">Escolha o tomador para conferir e testar.</span>' : `<label style="display:flex;gap:6px;align-items:center;font-size:13px;cursor:pointer;margin-left:auto"><input type="checkbox" ${e.situacao === 'conferida' ? 'checked' : ''} onchange="conferirNotaNfse('${e.id}', this.checked)"> Conferi esta nota</label>`}
+        ${travada || !e.tomador_id ? '' : `<button class="btn btn-sm" onclick="testarNotaNfse('${e.id}')"><i class="ti ti-flask"></i> Testar na Receita</button>`}
+        ${NFSE_PRODUCAO_LIBERADA && !travada ? `<button class="btn btn-sm btn-success" ${e.situacao === 'conferida' || e.situacao === 'erro' ? '' : 'disabled style="opacity:.5"'} onclick="emitirNotaNfse('${e.id}')"><i class="ti ti-send"></i> Emitir</button>` : ''}
+        ${e.situacao === 'emitida' ? `<button class="btn btn-sm" onclick="baixarPdfNfse('${e.id}')"><i class="ti ti-file-type-pdf"></i> PDF da nota</button><span style="font-size:11px;color:#9CA3AF">chave ${escaparTexto(e.chave_acesso || '')}</span>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+async function verPrintNfse(envioId) {
+  const env = window._nfse.envios.find(x => x.id === envioId);
+  if (!env?.storage_path) return;
+  const r = await storageFetch(`/object/sign/prints-comissao/${env.storage_path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 3600 }) });
+  const data = await r.json().catch(() => ({}));
+  if (data.signedURL) window.open(SB_URL + '/storage/v1' + data.signedURL, '_blank');
+  else toast('Não consegui abrir o print.', 'error');
+}
+function acharNotaNfse(id) { return window._nfse.emissoes.find(x => x.id === id); }
+async function atualizarNotaNfse(id, dados) {
+  const res = await api(`nfse_emissoes?id=eq.${id}&situacao=in.(preparada,conferida,erro)`, 'PATCH', dados);
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar (a nota pode já estar sendo enviada).', 'error'); return null; }
+  Object.assign(acharNotaNfse(id), res[0]);
+  return res[0];
+}
+async function trocarTomadorNfse(id, tomadorId) {
+  if (tomadorId === '__novo') { abrirTomadorNfse(); renderNfseEmitir(); return; }
+  if (!tomadorId) return;
+  const e = acharNotaNfse(id);
+  const tom = window._nfse.tomadores.find(t => t.id === tomadorId);
+  const env = window._nfse.envios.find(x => x.id === e.envio_print_id);
+  // Mudou o tomador: a descrição segue o padrão dele e a nota volta para "falta conferir".
+  if (await atualizarNotaNfse(id, { tomador_id: tomadorId, descricao: nfseDescricao(tom, env || { comissao: e.valor, premio: 0, total: e.valor }, e.mes, e.ano), situacao: 'preparada', conferida_em: null })) renderNfseEmitir();
+}
+async function salvarDescricaoNfse(id, texto) {
+  if (await atualizarNotaNfse(id, { descricao: texto.trim(), situacao: 'preparada', conferida_em: null })) { toast('Descrição salva. Confira a nota de novo.', 'success'); renderNfseEmitir(); }
+}
+async function conferirNotaNfse(id, sim) {
+  const e = acharNotaNfse(id);
+  const tom = window._nfse.tomadores.find(t => t.id === e.tomador_id);
+  if (sim && !tom) { toast('Escolha o tomador antes de conferir.', 'error'); renderNfseEmitir(); return; }
+  if (sim && !String(e.descricao || '').trim()) { toast('A descrição está vazia.', 'error'); renderNfseEmitir(); return; }
+  if (sim && tom?.tipo_descricao === 'comissao_premio_total') {
+    const m = String(e.descricao || '').match(/VALOR TOTAL DA NF:\s*([\d.]+,\d{2})/i);
+    const tot = m ? Number(m[1].replace(/\./g, '').replace(',', '.')) : NaN;
+    if (!(Math.abs(tot - Number(e.valor)) < 0.005)) { toast('O "VALOR TOTAL DA NF" da descrição não bate com o valor da nota.', 'error'); renderNfseEmitir(); return; }
+  }
+  if (await atualizarNotaNfse(id, sim ? { situacao: 'conferida', conferida_em: new Date().toISOString() } : { situacao: 'preparada', conferida_em: null })) renderNfseEmitir();
+}
+
+// Chama a ponte (api/nfse.js) com o login dela.
+async function chamarPonteNfse(corpo) {
+  const enviar = () => fetch(NFSE_API, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify(corpo) });
+  let r = await enviar();
+  if (r.status === 401 && await renovarToken()) r = await enviar();
+  let j = {};
+  try { j = await r.json(); } catch (e) { j = { ok: false, mensagem: `A ponte com a Receita não respondeu direito (HTTP ${r.status}). Ela já foi publicada no GitHub (pasta api)?` }; }
+  return j;
+}
+function abrirPdfBase64(b64, nome) {
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const blob = new Blob([bytes], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.target = '_blank'; if (nome) a.download = nome; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return blob;
+}
+
+async function testarNotaNfse(id) {
+  const caixa = document.getElementById('nfse-teste-' + id);
+  caixa.innerHTML = '<div style="margin-top:8px;font-size:13px;color:#6B7280"><i class="ti ti-loader"></i> Enviando para o ambiente de TESTES da Receita (sem valor fiscal)...</div>';
+  const r = await chamarPonteNfse({ acao: 'testar', emissao_id: id });
+  window._nfseUltimoTeste = r;
+  if (r.ok) {
+    caixa.innerHTML = `<div style="margin-top:8px;background:#DCFCE7;color:#166534;border-radius:8px;padding:8px 12px;font-size:13px">
+      <strong>Passou no teste!</strong> A Receita aceitou a nota no ambiente de testes (nº ${escaparTexto(r.numero || '?')}, sem valor fiscal).
+      ${r.alertas && r.alertas.length ? `<div>Avisos: ${escaparTexto(JSON.stringify(r.alertas))}</div>` : ''}
+      ${r.pdf_b64 ? `<button class="btn btn-sm" style="margin-left:8px" onclick="abrirPdfBase64(window._nfseUltimoTeste.pdf_b64)"><i class="ti ti-file-type-pdf"></i> Ver PDF de teste</button>` : '<div>O PDF de teste não veio; isso não impede a emissão.</div>'}
+    </div>`;
+  } else {
+    caixa.innerHTML = `<div style="margin-top:8px;background:#FEE2E2;color:#991B1B;border-radius:8px;padding:8px 12px;font-size:12.5px">
+      <strong>A Receita recusou no teste.</strong> ${escaparTexto(r.mensagem || 'Erro sem descrição.')}
+      <div style="margin-top:4px;color:#6B7280">Nada foi emitido. Mande um print desta mensagem para o Claude.</div></div>`;
+  }
+}
+
+async function emitirNotaNfse(id, semPerguntar) {
+  const e = acharNotaNfse(id);
+  if (!NFSE_PRODUCAO_LIBERADA || !e) return { ok: false };
+  const cl = nfseClienteDe(e.cliente_id);
+  const tom = window._nfse.tomadores.find(t => t.id === e.tomador_id) || {};
+  if (!semPerguntar && !confirm(`Emitir a nota DE VERDADE?\n\n${cl.razao_social}\nPara: ${tom.nome}\nValor: R$ ${valorNF(e.valor)}\n\nDepois de emitida, só dá para cancelar pelo Emissor Nacional.`)) return { ok: false };
+  const caixa = document.getElementById('nfse-teste-' + id);
+  if (caixa) caixa.innerHTML = '<div style="margin-top:8px;font-size:13px;color:#6B7280"><i class="ti ti-loader"></i> Emitindo na Receita...</div>';
+  const r = await chamarPonteNfse({ acao: 'emitir', emissao_id: id });
+  if (r.ok) {
+    Object.assign(e, { situacao: 'emitida', numero_nfse: r.numero, chave_acesso: r.chave, erro: null });
+    await posEmissaoNfse(e, r);
+  } else {
+    Object.assign(e, { situacao: 'erro', erro: r.mensagem });
+  }
+  if (!semPerguntar) renderNfseEmitir();
+  return r;
+}
+
+async function emitirLoteNfse() {
+  const lista = window._nfse.emissoes.filter(e => e.situacao === 'conferida');
+  if (!lista.length) return;
+  const total = lista.reduce((s, e) => s + Number(e.valor || 0), 0);
+  if (!confirm(`Emitir DE VERDADE as ${lista.length} notas conferidas (total R$ ${valorNF(total)})?\n\nElas saem uma de cada vez. Se uma der erro, as outras continuam e a com erro fica marcada.`)) return;
+  let ok = 0, falhas = 0;
+  for (let i = 0; i < lista.length; i++) {
+    toast(`Emitindo ${i + 1} de ${lista.length}...`);
+    const r = await emitirNotaNfse(lista[i].id, true);
+    if (r.ok) ok++; else falhas++;
+  }
+  renderNfseEmitir();
+  alert(`Pronto: ${ok} emitida(s)${falhas ? `, ${falhas} com erro (veja a mensagem em vermelho em cada uma)` : ''}.`);
+}
+
+// Depois de emitida: o mesmo que a importação de notas faz (PDF na pasta, número/valor na tarefa,
+// declaração do Simples) e o print marcado como "Nota emitida".
+async function posEmissaoNfse(e, r) {
+  const avisos = [];
+  const cl = nfseClienteDe(e.cliente_id);
+  const tom = window._nfse.tomadores.find(t => t.id === e.tomador_id) || {};
+  const hoje = new Date(), mesDoc = hoje.getMonth(), anoDoc = hoje.getFullYear();
+  const pasta = `${e.cliente_id}/${anoDoc}-${String(mesDoc + 1).padStart(2, '0')}`;
+  const numero = String(r.numero || '').replace(/^0+/, '') || 'sem número';
+  // 1) PDF na pasta de notas
+  let pdf = r.pdf_b64;
+  if (!pdf) { const de = await chamarPonteNfse({ acao: 'pdf', emissao_id: e.id }); pdf = de.ok ? de.pdf_b64 : null; }
+  if (pdf) {
+    try {
+      const nome = `NF ${numero.padStart(2, '0')}.pdf`;
+      if (!(await documentoJaExiste(e.cliente_id, 'nf', null, nome, mesDoc, anoDoc))) {
+        const bin = atob(pdf), bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const caminho = `${pasta}/${Date.now()}-${sanitizarNomeArquivo(nome)}`;
+        const up = await storageFetch(`/object/documentos/${caminho}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: new Blob([bytes], { type: 'application/pdf' }) });
+        if (!up.ok) throw new Error('upload');
+        await api('documentos', 'POST', { cliente_id: e.cliente_id, mes: mesDoc, ano: anoDoc, nome_arquivo: nome, tipo: 'nf', storage_path: caminho });
+      }
+    } catch (x) { avisos.push('o PDF não foi para a pasta (use o botão "PDF da nota")'); }
+  } else avisos.push('a Receita não entregou o PDF agora (use o botão "PDF da nota" mais tarde)');
+  // 2) Número e valor na tarefa de emissão de nota
+  try {
+    const tarefas = await api('obrigacoes?precisa_nf=eq.true&select=id,prazo_final&order=prazo');
+    const tarefa = (Array.isArray(tarefas) ? tarefas : []).find(t => t.prazo_final) || (tarefas || [])[0];
+    if (tarefa) {
+      const ja = await api(`demanda_notas?cliente_id=eq.${e.cliente_id}&obrigacao_id=eq.${tarefa.id}&mes=eq.${mesDoc}&ano=eq.${anoDoc}&numero_nf=eq.${encodeURIComponent(numero)}&select=id&limit=1`);
+      if (!(Array.isArray(ja) && ja.length)) await api('demanda_notas', 'POST', { cliente_id: e.cliente_id, obrigacao_id: tarefa.id, mes: mesDoc, ano: anoDoc, numero_nf: numero, valor_nf: e.valor });
+    }
+  } catch (x) { avisos.push('o valor não foi lançado na tarefa'); }
+  // 3) Declaração do Simples (igual à importação)
+  try {
+    if (cadastroTemEndereco(cl)) {
+      const nomeDecl = `DECLARAÇÃO NF ${numero}.docx`;
+      if (!(await documentoJaExiste(e.cliente_id, 'nf', null, nomeDecl, mesDoc, anoDoc))) {
+        const blob = await gerarDeclaracaoDocx({ nome: cl.razao_social, cnpj: cl.cnpj, endereco: enderecoCliente(cl), cidade: cl.municipio, destinatario: tom.nome || '', dia: hoje.getDate(), mes: mesDoc, ano: anoDoc });
+        const caminho = `${pasta}/${Date.now()}-${sanitizarNomeArquivo(nomeDecl)}`;
+        const up = await storageFetch(`/object/documentos/${caminho}`, { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob });
+        if (!up.ok) throw new Error('upload');
+        await api('documentos', 'POST', { cliente_id: e.cliente_id, mes: mesDoc, ano: anoDoc, nome_arquivo: nomeDecl, tipo: 'nf', storage_path: caminho });
+      }
+    } else avisos.push('a declaração do Simples não foi gerada (cadastro do cliente sem endereço)');
+  } catch (x) { avisos.push('a declaração do Simples não foi gerada'); }
+  // 4) Print marcado como "Nota emitida"
+  if (e.envio_print_id) await api(`envios_print?id=eq.${e.envio_print_id}`, 'PATCH', { status: 'emitida' });
+  toast(`Nota nº ${numero} emitida${avisos.length ? ' — atenção: ' + avisos.join('; ') : ' e guardada na pasta'}.`, avisos.length ? 'error' : 'success');
+}
+
+async function baixarPdfNfse(id) {
+  toast('Buscando o PDF na Receita...');
+  const r = await chamarPonteNfse({ acao: 'pdf', emissao_id: id });
+  if (r.ok) abrirPdfBase64(r.pdf_b64, `NF ${acharNotaNfse(id)?.numero_nfse || ''}.pdf`);
+  else toast(r.mensagem || 'Não consegui baixar o PDF.', 'error');
 }
 
 function renderNfsePerfis() {
@@ -6668,7 +6975,7 @@ function renderNfsePerfis() {
           return `<tr>
             <td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div><div style="font-size:11px;color:#9CA3AF">${nfCnpj(cl.cnpj)} · CNAE ${escaparTexto(nfCnae(cl.cnae_codigo) || '—')}</div></td>
             <td style="font-size:13px">${modeloTxt}</td>
-            <td style="font-size:13px">${p.tomador_padrao_id ? escaparTexto(nomeTomador(p.tomador_padrao_id) || '?') : '<span style="color:#9CA3AF">—</span>'}</td>
+            <td style="font-size:13px">${p.tomador_padrao_id ? escaparTexto(nomeTomador(p.tomador_padrao_id) || '?') : `<span style="color:#9CA3AF">${p.conferido_em ? 'escolhe na hora' : '—'}</span>`}</td>
             <td><span class="badge ${cert[0]}">${cert[1]}</span></td>
             <td>${situacao}</td>
             <td><button class="btn btn-sm ${s.conferido ? '' : 'btn-navy'}" onclick="abrirPerfilNfse('${cl.id}')"><i class="ti ti-${s.conferido ? 'eye' : 'checklist'}"></i> ${s.conferido ? 'Ver' : 'Conferir'}</button></td>
@@ -6685,13 +6992,14 @@ async function abrirPerfilNfse(clienteId) {
   const sug = nfseModeloSugerido(cl);
   const rascunho = {
     modelo_id: p.modelo_id || sug?.id || '',
-    tomador_padrao_id: p.tomador_padrao_id || (tomadores.length === 1 ? tomadores[0].id : ''),
+    tomador_padrao_id: p.tomador_padrao_id || '',
     c_mun: p.c_mun || '',
-    c_trib_mun: p.c_trib_mun || '',
+    c_trib_mun: p.c_trib_mun || nfseCTribMunSugerido(p.c_mun, p.modelo_id || sug?.id),
     regime: p.regime || nfseRegimePadrao(cl),
     observacao: p.observacao || ''
   };
-  window._nfsePerfil = { cl, rascunho, municipioNome: '' };
+  // Código municipal já salvo e diferente da sugestão = foi digitado por ela: respeita.
+  window._nfsePerfil = { cl, rascunho, municipioNome: '', ctribManual: !!p.c_trib_mun && p.c_trib_mun !== nfseCTribMunSugerido(p.c_mun, p.modelo_id) };
   document.getElementById('nfse-modal').innerHTML = `
     <div class="modal-title">Perfil da nota — ${escaparTexto(cl.razao_social)}</div>
     <div class="modal-sub">${nfCnpj(cl.cnpj)} · CNAE ${escaparTexto(nfCnae(cl.cnae_codigo) || '—')} ${cl.cnae_descricao ? '· ' + escaparTexto(cl.cnae_descricao) : ''}</div>
@@ -6699,7 +7007,7 @@ async function abrirPerfilNfse(clienteId) {
       <div class="field"><label>Modelo da nota ${sug ? '<span style="font-weight:400;color:#6B7280">(sugerido pelo CNAE: ' + escaparTexto(sug.nome) + ')</span>' : ''}</label>
         <select id="nfp-modelo" onchange="atualizarPerfilNfse()"><option value="">— escolha —</option>${modelos.filter(m => m.ativo !== false || m.id === rascunho.modelo_id).map(m => `<option value="${m.id}" ${m.id === rascunho.modelo_id ? 'selected' : ''}>${escaparTexto(m.nome)}</option>`).join('')}</select></div>
       <div class="field"><label>Tomador padrão</label>
-        <select id="nfp-tomador" onchange="atualizarPerfilNfse()"><option value="">— escolha —</option>${tomadores.map(t => `<option value="${t.id}" ${t.id === rascunho.tomador_padrao_id ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}</select></div>
+        <select id="nfp-tomador" onchange="atualizarPerfilNfse()"><option value="">— nenhum: escolho na hora de emitir —</option>${tomadores.map(t => `<option value="${t.id}" ${t.id === rascunho.tomador_padrao_id ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}</select></div>
       <div class="field"><label>Município do cliente (código IBGE)</label>
         <div style="display:flex;gap:6px"><input id="nfp-cmun" value="${escaparTexto(rascunho.c_mun)}" maxlength="7" oninput="atualizarPerfilNfse()" placeholder="7 números">
         <button class="btn btn-sm" onclick="buscarIbgePerfilNfse()" title="Buscar pelo município e UF do cadastro"><i class="ti ti-search"></i></button></div>
@@ -6708,7 +7016,7 @@ async function abrirPerfilNfse(clienteId) {
         <select id="nfp-regime" onchange="atualizarPerfilNfse()"><option value="ME_EPP" ${rascunho.regime === 'ME_EPP' ? 'selected' : ''}>Simples Nacional (ME/EPP)</option><option value="MEI" ${rascunho.regime === 'MEI' ? 'selected' : ''}>MEI</option></select>
         <div style="font-size:11px;color:#6B7280;margin-top:3px">Cadastro: ${escaparTexto(cl.regime || '—')}</div></div>
       <div class="field"><label>Código de tributação municipal <span style="font-weight:400;color:#6B7280">(só se a prefeitura usar)</span></label>
-        <input id="nfp-ctribmun" value="${escaparTexto(rascunho.c_trib_mun)}" maxlength="3" placeholder="ex.: 010 em Maceió" oninput="atualizarPerfilNfse()">
+        <input id="nfp-ctribmun" value="${escaparTexto(rascunho.c_trib_mun)}" maxlength="3" placeholder="em branco = não usa" oninput="window._nfsePerfil.ctribManual=true;atualizarPerfilNfse()">
         <div style="font-size:11px;color:#6B7280;margin-top:3px">É o número depois da barra em "10.09.01 / 010" na última nota do cliente. Em branco = sem código municipal.</div></div>
     </div>
     <div class="field"><label>Observação (só para o escritório)</label><input id="nfp-obs" value="${escaparTexto(rascunho.observacao)}" oninput="atualizarPerfilNfse()"></div>
@@ -6837,13 +7145,15 @@ function atualizarPerfilNfse() {
   rascunho.tomador_padrao_id = document.getElementById('nfp-tomador').value;
   rascunho.c_mun = nfDig(document.getElementById('nfp-cmun').value);
   rascunho.regime = document.getElementById('nfp-regime').value;
+  // Se ela não digitou nada à mão, o código municipal segue o município + modelo (Maceió + alimentos = 010).
+  if (!st.ctribManual) document.getElementById('nfp-ctribmun').value = nfseCTribMunSugerido(rascunho.c_mun, rascunho.modelo_id);
   rascunho.c_trib_mun = nfDig(document.getElementById('nfp-ctribmun').value);
   rascunho.observacao = document.getElementById('nfp-obs').value;
   const modelo = window._nfse.modelos.find(m => m.id === rascunho.modelo_id);
   const tom = window._nfse.tomadores.find(t => t.id === rascunho.tomador_padrao_id);
   const { bloqueios, avisos } = nfseSituacao(cl, rascunho);
   const mun = st.municipioNome ? `${st.municipioNome} (${rascunho.c_mun})` : (rascunho.c_mun || '—');
-  const desc = !tom ? '—' : tom.tipo_descricao === 'comissao_premio_total'
+  const desc = !tom ? 'segue o tomador escolhido em cada nota (Atacadão = 3 linhas; outros = texto livre)' : tom.tipo_descricao === 'comissao_premio_total'
     ? 'VALOR DA COMISSÃO: x<br>VALOR DO PREMIO: y<br>VALOR TOTAL DA NF: x + y (= valor da nota)'
     : escaparTexto(tom.descricao_padrao || 'Nota fiscal referente à comissão do mês de {mes}').replace('{mes}', '<em>mês</em>') + ' <span style="color:#9CA3AF">(você pode mudar na prévia)</span>';
   const linha = (rot, val) => `<tr><td style="color:#6B7280;padding:3px 10px 3px 0;white-space:nowrap;vertical-align:top">${rot}</td><td style="padding:3px 0">${val}</td></tr>`;
@@ -6857,7 +7167,7 @@ function atualizarPerfilNfse() {
         ${linha('NBS', modelo?.c_nbs ? `${nfNbs(modelo.c_nbs)} — intermediação na distribuição de mercadorias` : '—')}
         ${linha('ISS', 'não retido')}
         ${linha('Simples', rascunho.regime === 'MEI' ? 'MEI — sem alíquota na nota' : `alíquota do Simples ${String(modelo?.p_tot_trib_sn ?? 6).replace('.', ',')}% (alíquota do ISS não é informada)`)}
-        ${linha('Tomador', tom ? `${escaparTexto(tom.nome)} — ${nfCnpj(tom.cnpj)} · ${escaparTexto(tom.municipio || '')}/${escaparTexto(tom.uf || '')}` : '—')}
+        ${linha('Tomador', tom ? `${escaparTexto(tom.nome)} — ${nfCnpj(tom.cnpj)} · ${escaparTexto(tom.municipio || '')}/${escaparTexto(tom.uf || '')}` : 'sem padrão: você escolhe em cada nota (prévia)')}
         ${linha('Descrição', desc)}
       </table>
     </div>

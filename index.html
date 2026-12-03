@@ -145,6 +145,7 @@
       <div class="nav-item" onclick="ir('empresas',this)"><i class="ti ti-building"></i> Gestão Documental</div>
       <div class="nav-item" onclick="ir('lotes',this)"><i class="ti ti-cloud-upload"></i> Upload e Download</div>
       <div class="nav-item" onclick="ir('prints',this)"><i class="ti ti-photo-up"></i> Prints de Comissão</div>
+      <div class="nav-item" onclick="ir('nfse',this)"><i class="ti ti-file-invoice"></i> Notas Fiscais</div>
       <div class="nav-item" onclick="ir('certificados',this)"><i class="ti ti-certificate"></i> Certificado Digital</div>
       <div class="nav-item" onclick="ir('processos',this)"><i class="ti ti-list-check"></i> Processos</div>
       <div class="nav-section">Financeiro</div>
@@ -315,7 +316,7 @@ document.getElementById('login-btn').onclick = login;
 document.getElementById('login-senha').onkeydown = e => { if(e.key==='Enter') login(); };
 
 // NAVEGAÇÃO
-const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', prints:'Prints de Comissão', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
+const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', prints:'Prints de Comissão', nfse:'Notas Fiscais', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
 function ir(pag, el) {
   if (typeof fecharComoFazer === 'function') fecharComoFazer();
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
@@ -324,7 +325,7 @@ function ir(pag, el) {
   document.getElementById('page-title').textContent = titulos[pag] || pag;
   const c = document.getElementById('content');
   c.innerHTML = '<div style="text-align:center;padding:40px;color:#9CA3AF"><i class="ti ti-loader" style="font-size:32px"></i><br>Carregando...</div>';
-  setTimeout(() => { if(pag==='dashboard') pagDashboard(); else if(pag==='clientes') pagClientes(); else if(pag==='demandas') pagDemandas(); else if(pag==='legalizacao') pagLegalizacao(); else if(pag==='recebleg') pagReceberLeg(); else if(pag==='fatgeral') pagFaturamentoGeral(); else if(pag==='empresas') pagEmpresas(); else if(pag==='lotes') pagLotes(); else if(pag==='prints') pagPrints(); else if(pag==='certificados') pagCertificados(); else if(pag==='processos') pagProcessos(); else if(pag==='receber') pagReceber(); else if(pag==='pagar') pagPagar(); else if(pag==='relatorios') pagRelatorios(); else if(pag==='configuracoes') pagConfig(); }, 200);
+  setTimeout(() => { if(pag==='dashboard') pagDashboard(); else if(pag==='clientes') pagClientes(); else if(pag==='demandas') pagDemandas(); else if(pag==='legalizacao') pagLegalizacao(); else if(pag==='recebleg') pagReceberLeg(); else if(pag==='fatgeral') pagFaturamentoGeral(); else if(pag==='empresas') pagEmpresas(); else if(pag==='lotes') pagLotes(); else if(pag==='prints') pagPrints(); else if(pag==='nfse') pagNfse(); else if(pag==='certificados') pagCertificados(); else if(pag==='processos') pagProcessos(); else if(pag==='receber') pagReceber(); else if(pag==='pagar') pagPagar(); else if(pag==='relatorios') pagRelatorios(); else if(pag==='configuracoes') pagConfig(); }, 200);
 }
 
 function toast(msg, tipo='') { const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast show ${tipo}`; setTimeout(()=>t.className='toast',3000); }
@@ -6517,6 +6518,456 @@ async function excluirPrint(id) {
   if (lista.length) window._prints.enviosPor[e.cliente_id] = lista; else delete window._prints.enviosPor[e.cliente_id];
   toast('Envio apagado.', 'success');
   renderPrints();
+}
+
+// ===== NOTAS FISCAIS (NFS-e Nacional): modelos, tomadores e perfil de cada cliente =====
+// Nada aqui emite nota. Esta tela só guarda "como a nota de cada cliente deve sair".
+// O CNAE não vai na nota (o leiaute nacional não tem esse campo): ele só serve para sugerir o modelo.
+let abaNfse = 'perfis', filtroNfse = 'todos';
+const ibgePorUf = {};
+function nfDig(s) { return String(s || '').replace(/\D/g, ''); }
+function nfSemAcento(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim(); }
+function nfCnpj(c) { c = nfDig(c); return c.length === 14 ? c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : (c || '—'); }
+function nfCTrib(c) { c = nfDig(c); return c.length === 6 ? `${c.slice(0,2)}.${c.slice(2,4)}.${c.slice(4)}` : c; }
+function nfNbs(c) { c = nfDig(c); return c.length === 9 ? `${c[0]}.${c.slice(1,5)}.${c.slice(5,7)}.${c.slice(7)}` : c; }
+function nfCnae(c) { c = nfDig(c); return c.length === 7 ? `${c.slice(0,4)}-${c[4]}/${c.slice(5)}` : c; }
+
+async function codigoIbge(municipio, uf) {
+  uf = String(uf || '').toUpperCase().trim();
+  if (!municipio || !/^[A-Z]{2}$/.test(uf)) return null;
+  if (!ibgePorUf[uf]) {
+    try {
+      const r = await fetch(`https://servicodados.ibge.gov.br/api/v1/localidades/estados/${uf}/municipios`);
+      ibgePorUf[uf] = r.ok ? await r.json() : [];
+    } catch (e) { return null; }
+  }
+  const alvo = nfSemAcento(municipio);
+  const m = (ibgePorUf[uf] || []).find(x => nfSemAcento(x.nome) === alvo);
+  return m ? { codigo: String(m.id), nome: m.nome } : null;
+}
+
+function nfseModeloSugerido(cl) {
+  const cnae = nfDig(cl.cnae_codigo);
+  if (cnae.length !== 7) return null;
+  return (window._nfse.modelos || []).find(m => m.ativo !== false && String(m.cnaes || '').split(',').map(nfDig).includes(cnae)) || null;
+}
+function nfseCert(clienteId) {
+  const c = window._nfse.certPor[clienteId];
+  if (!c) return 'sem';
+  if (c.nome_arquivo && !/\.(pfx|p12)$/i.test(c.nome_arquivo)) return 'naoA1';
+  if (c.data_vencimento && new Date(c.data_vencimento + 'T23:59:59') < new Date()) return 'vencido';
+  return 'ok';
+}
+const NFSE_CERT_ROT = { ok: ['badge-success', 'A1 ok'], vencido: ['badge-danger', 'A1 vencido'], sem: ['badge-danger', 'sem certificado'], naoA1: ['badge-warning', 'não é A1 (.pfx)'] };
+function nfseRegimePadrao(cl) { return /MEI/i.test(cl.regime || '') ? 'MEI' : 'ME_EPP'; }
+
+// O que falta para o perfil poder ser conferido (bloqueia) e o que só merece atenção (avisa).
+function nfseSituacao(cl, p) {
+  p = p || window._nfse.perfilPor[cl.id] || {};
+  const bloqueios = [], avisos = [];
+  if (nfDig(cl.cnpj).length !== 14) bloqueios.push('cliente sem CNPJ no cadastro');
+  if (!p.modelo_id) bloqueios.push(nfseModeloSugerido(cl) ? 'modelo da nota não escolhido' : 'o CNAE do cliente não bate com nenhum modelo');
+  if (!p.tomador_padrao_id) bloqueios.push('tomador padrão não escolhido');
+  if (!/^\d{7}$/.test(p.c_mun || '')) bloqueios.push('código IBGE do município do cliente');
+  if (!p.regime) bloqueios.push('regime (Simples ou MEI)');
+  const cert = nfseCert(cl.id);
+  if (cert !== 'ok') avisos.push(cert === 'vencido' ? 'certificado A1 vencido: não vai emitir até renovar' : cert === 'naoA1' ? 'o certificado guardado não é A1 (.pfx): emissão pelo sistema não funciona' : 'sem certificado no sistema: não vai emitir');
+  return { bloqueios, avisos, conferido: !!p.conferido_em };
+}
+
+async function pagNfse() {
+  const c = document.getElementById('content');
+  const [modelos, tomadores, perfis, obrigs, clientes, certs] = await Promise.all([
+    api('nfse_modelos?order=nome'),
+    api('nfse_tomadores?order=nome'),
+    api('nfse_perfis?select=*'),
+    api('obrigacoes?nome=ilike.*EMISS*NOTA*&select=id'),
+    api('clientes?select=id,razao_social,cnpj,inscricao_municipal,regime,cnae_codigo,cnae_descricao,municipio,uf,status&order=razao_social'),
+    api('certificados?select=cliente_id,nome_arquivo,data_vencimento')
+  ]);
+  if (!Array.isArray(modelos) || !Array.isArray(tomadores) || !Array.isArray(perfis)) {
+    c.innerHTML = `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-database-off"></i>Falta preparar o banco para esta tela.<br><br>Rode no Supabase (SQL Editor) o arquivo <strong>adicionar_emissao_nfse.sql</strong> e depois volte aqui.</div></div></div>`;
+    return;
+  }
+  const idsObrig = (Array.isArray(obrigs) ? obrigs : []).map(o => o.id);
+  const vinculos = idsObrig.length ? await api(`cliente_obrigacoes?obrigacao_id=in.(${idsObrig.join(',')})&select=cliente_id`) : [];
+  const naTarefa = new Set((Array.isArray(vinculos) ? vinculos : []).map(v => v.cliente_id));
+  const perfilPor = Object.fromEntries(perfis.map(p => [p.cliente_id, p]));
+  const certPor = Object.fromEntries((Array.isArray(certs) ? certs : []).map(x => [x.cliente_id, x]));
+  const lista = (Array.isArray(clientes) ? clientes : []).filter(cl => perfilPor[cl.id] || (naTarefa.has(cl.id) && (cl.status || 'Ativo') === 'Ativo'));
+  window._nfse = { modelos, tomadores, perfilPor, certPor, lista };
+
+  c.innerHTML = `
+    <div class="page-header">
+      <div class="page-header-title">Notas Fiscais — configuração</div>
+    </div>
+    <div class="card"><div class="card-body" style="font-size:13px;color:#4B5563;line-height:1.6">
+      Aqui fica <strong>como a nota de cada cliente deve sair</strong>. Nada é emitido nesta tela.
+      Ordem: 1) confira os <strong>modelos</strong> (códigos da nota), 2) cadastre os <strong>tomadores</strong> (Atacadão, Andrade, Meta, Mafrios...),
+      3) passe cliente por cliente em <strong>Perfis</strong> e clique em <em>Perfil conferido</em>. Só cliente com perfil conferido poderá emitir.
+    </div></div>
+    <div style="display:flex;gap:6px;margin-bottom:12px">
+      ${[['perfis', 'ti-users', 'Perfis dos clientes'], ['tomadores', 'ti-building-store', 'Tomadores'], ['modelos', 'ti-file-settings', 'Modelos de nota']].map(([id, ic, rot]) =>
+        `<button class="btn ${abaNfse === id ? 'btn-navy' : ''}" data-aba-nfse="${id}" onclick="abaNfse='${id}';renderNfse()"><i class="ti ${ic}"></i> ${rot}</button>`).join('')}
+    </div>
+    <div id="nfse-corpo"></div>
+    <div class="overlay" id="ov-nfse" onclick="if(event.target===this)fecharModal('ov-nfse')"><div class="modal" style="width:640px;max-height:90vh;overflow:auto"><div id="nfse-modal"></div></div></div>`;
+  renderNfse();
+}
+
+function renderNfse() {
+  document.querySelectorAll('[data-aba-nfse]').forEach(b => b.classList.toggle('btn-navy', b.dataset.abaNfse === abaNfse));
+  if (abaNfse === 'tomadores') return renderNfseTomadores();
+  if (abaNfse === 'modelos') return renderNfseModelos();
+  renderNfsePerfis();
+}
+
+function renderNfsePerfis() {
+  const { lista, perfilPor, modelos, tomadores } = window._nfse;
+  const sit = Object.fromEntries(lista.map(cl => [cl.id, nfseSituacao(cl)]));
+  const conferidos = lista.filter(cl => sit[cl.id].conferido);
+  const prontos = lista.filter(cl => !sit[cl.id].conferido && !sit[cl.id].bloqueios.length);
+  const pendentes = lista.filter(cl => !sit[cl.id].conferido && sit[cl.id].bloqueios.length);
+  const filtros = [['todos', 'Todos', lista.length], ['conferidos', 'Conferidos', conferidos.length], ['falta', 'Falta conferir', prontos.length + pendentes.length], ['pendencia', 'Com pendência', pendentes.length]];
+  const busca = (document.getElementById('nfse-busca')?.value || '').trim().toLowerCase();
+  const linhas = lista.filter(cl => {
+    if (busca && !(cl.razao_social || '').toLowerCase().includes(busca) && !nfDig(cl.cnpj).includes(nfDig(busca) || '#')) return false;
+    if (filtroNfse === 'conferidos') return sit[cl.id].conferido;
+    if (filtroNfse === 'falta') return !sit[cl.id].conferido;
+    if (filtroNfse === 'pendencia') return !sit[cl.id].conferido && sit[cl.id].bloqueios.length;
+    return true;
+  });
+  const nomeModelo = id => (modelos.find(m => m.id === id) || {}).nome;
+  const nomeTomador = id => (tomadores.find(t => t.id === id) || {}).nome;
+  document.getElementById('nfse-corpo').innerHTML = `
+    <div class="grid-4">
+      <div class="metric"><div class="metric-label">Clientes da lista</div><div class="metric-value">${lista.length}</div><div class="metric-sub">da tarefa de emissão de nota</div></div>
+      <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Perfil conferido</div><div class="metric-value">${conferidos.length}</div></div>
+      <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Prontos para conferir</div><div class="metric-value">${prontos.length}</div></div>
+      <div class="metric" style="border-left-color:var(--danger)"><div class="metric-label">Com pendência</div><div class="metric-value">${pendentes.length}</div></div>
+    </div>
+    <div class="card">
+      <div class="card-header" style="gap:10px;flex-wrap:wrap">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">${filtros.map(([id, rot, n]) => `<button class="btn btn-sm ${filtroNfse === id ? 'btn-navy' : ''}" onclick="filtroNfse='${id}';renderNfsePerfis()">${rot} (${n})</button>`).join('')}</div>
+        <input id="nfse-busca" value="${escaparTexto(busca)}" placeholder="Buscar cliente ou CNPJ..." oninput="renderNfsePerfis();const i=document.getElementById('nfse-busca');i.focus();i.setSelectionRange(i.value.length,i.value.length)" style="height:34px;padding:0 10px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px;width:220px">
+      </div>
+      ${linhas.length ? `<table class="table">
+        <thead><tr><th style="width:27%">Cliente</th><th>Modelo</th><th>Tomador padrão</th><th>Certificado</th><th>Situação</th><th></th></tr></thead>
+        <tbody>${linhas.map(cl => {
+          const p = perfilPor[cl.id] || {};
+          const s = sit[cl.id];
+          const sug = nfseModeloSugerido(cl);
+          const cert = NFSE_CERT_ROT[nfseCert(cl.id)];
+          const modeloTxt = p.modelo_id ? escaparTexto(nomeModelo(p.modelo_id) || '?')
+            : sug ? `<span style="color:#6B7280">${escaparTexto(sug.nome)}</span><div style="font-size:11px;color:#9CA3AF">sugerido pelo CNAE</div>`
+            : `<span style="color:var(--danger);font-size:12px">CNAE ${escaparTexto(nfCnae(cl.cnae_codigo) || 'vazio')} sem modelo</span>`;
+          const situacao = s.conferido
+            ? `<span class="badge badge-success">Conferido</span><div style="font-size:11px;color:#9CA3AF">${new Date(p.conferido_em).toLocaleDateString('pt-BR')}</div>`
+            : s.bloqueios.length ? `<span class="badge badge-danger" title="${escaparTexto(s.bloqueios.join('; '))}">Pendência</span><div style="font-size:11px;color:var(--danger)">${escaparTexto(s.bloqueios[0])}</div>`
+            : '<span class="badge badge-warning">Falta conferir</span>';
+          return `<tr>
+            <td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div><div style="font-size:11px;color:#9CA3AF">${nfCnpj(cl.cnpj)} · CNAE ${escaparTexto(nfCnae(cl.cnae_codigo) || '—')}</div></td>
+            <td style="font-size:13px">${modeloTxt}</td>
+            <td style="font-size:13px">${p.tomador_padrao_id ? escaparTexto(nomeTomador(p.tomador_padrao_id) || '?') : '<span style="color:#9CA3AF">—</span>'}</td>
+            <td><span class="badge ${cert[0]}">${cert[1]}</span></td>
+            <td>${situacao}</td>
+            <td><button class="btn btn-sm ${s.conferido ? '' : 'btn-navy'}" onclick="abrirPerfilNfse('${cl.id}')"><i class="ti ti-${s.conferido ? 'eye' : 'checklist'}"></i> ${s.conferido ? 'Ver' : 'Conferir'}</button></td>
+          </tr>`;
+        }).join('')}</tbody></table>` : '<div class="empty-state"><i class="ti ti-mood-empty"></i>Nenhum cliente neste filtro.</div>'}
+    </div>`;
+}
+
+async function abrirPerfilNfse(clienteId) {
+  const { lista, perfilPor, modelos, tomadores } = window._nfse;
+  const cl = lista.find(x => x.id === clienteId);
+  if (!cl) return;
+  const p = perfilPor[clienteId] || {};
+  const sug = nfseModeloSugerido(cl);
+  const rascunho = {
+    modelo_id: p.modelo_id || sug?.id || '',
+    tomador_padrao_id: p.tomador_padrao_id || (tomadores.length === 1 ? tomadores[0].id : ''),
+    c_mun: p.c_mun || '',
+    c_trib_mun: p.c_trib_mun || '',
+    regime: p.regime || nfseRegimePadrao(cl),
+    observacao: p.observacao || ''
+  };
+  window._nfsePerfil = { cl, rascunho, municipioNome: '' };
+  document.getElementById('nfse-modal').innerHTML = `
+    <div class="modal-title">Perfil da nota — ${escaparTexto(cl.razao_social)}</div>
+    <div class="modal-sub">${nfCnpj(cl.cnpj)} · CNAE ${escaparTexto(nfCnae(cl.cnae_codigo) || '—')} ${cl.cnae_descricao ? '· ' + escaparTexto(cl.cnae_descricao) : ''}</div>
+    <div class="grid-2" style="gap:10px">
+      <div class="field"><label>Modelo da nota ${sug ? '<span style="font-weight:400;color:#6B7280">(sugerido pelo CNAE: ' + escaparTexto(sug.nome) + ')</span>' : ''}</label>
+        <select id="nfp-modelo" onchange="atualizarPerfilNfse()"><option value="">— escolha —</option>${modelos.filter(m => m.ativo !== false || m.id === rascunho.modelo_id).map(m => `<option value="${m.id}" ${m.id === rascunho.modelo_id ? 'selected' : ''}>${escaparTexto(m.nome)}</option>`).join('')}</select></div>
+      <div class="field"><label>Tomador padrão</label>
+        <select id="nfp-tomador" onchange="atualizarPerfilNfse()"><option value="">— escolha —</option>${tomadores.map(t => `<option value="${t.id}" ${t.id === rascunho.tomador_padrao_id ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}</select></div>
+      <div class="field"><label>Município do cliente (código IBGE)</label>
+        <div style="display:flex;gap:6px"><input id="nfp-cmun" value="${escaparTexto(rascunho.c_mun)}" maxlength="7" oninput="atualizarPerfilNfse()" placeholder="7 números">
+        <button class="btn btn-sm" onclick="buscarIbgePerfilNfse()" title="Buscar pelo município e UF do cadastro"><i class="ti ti-search"></i></button></div>
+        <div id="nfp-cmun-info" style="font-size:11px;color:#6B7280;margin-top:3px">Cadastro: ${escaparTexto(cl.municipio || '—')}/${escaparTexto(cl.uf || '—')}</div></div>
+      <div class="field"><label>Regime</label>
+        <select id="nfp-regime" onchange="atualizarPerfilNfse()"><option value="ME_EPP" ${rascunho.regime === 'ME_EPP' ? 'selected' : ''}>Simples Nacional (ME/EPP)</option><option value="MEI" ${rascunho.regime === 'MEI' ? 'selected' : ''}>MEI</option></select>
+        <div style="font-size:11px;color:#6B7280;margin-top:3px">Cadastro: ${escaparTexto(cl.regime || '—')}</div></div>
+      <div class="field"><label>Código de tributação municipal <span style="font-weight:400;color:#6B7280">(só se a prefeitura usar)</span></label>
+        <input id="nfp-ctribmun" value="${escaparTexto(rascunho.c_trib_mun)}" maxlength="3" placeholder="ex.: 010 em Maceió" oninput="atualizarPerfilNfse()">
+        <div style="font-size:11px;color:#6B7280;margin-top:3px">É o número depois da barra em "10.09.01 / 010" na última nota do cliente. Em branco = sem código municipal.</div></div>
+    </div>
+    <div class="field"><label>Observação (só para o escritório)</label><input id="nfp-obs" value="${escaparTexto(rascunho.observacao)}" oninput="atualizarPerfilNfse()"></div>
+    <div id="nfp-resumo"></div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+      <button class="btn" onclick="fecharModal('ov-nfse')">Fechar</button>
+      <button class="btn" onclick="salvarPerfilNfse(false)"><i class="ti ti-device-floppy"></i> Salvar sem conferir</button>
+      <button class="btn btn-success" id="nfp-conferir" onclick="salvarPerfilNfse(true)"><i class="ti ti-circle-check"></i> Perfil conferido</button>
+    </div>`;
+  document.getElementById('ov-nfse').classList.add('show');
+  atualizarPerfilNfse();
+  if (!rascunho.c_mun) buscarIbgePerfilNfse(true);
+  else codigoIbge(cl.municipio, cl.uf).then(m => { if (m && m.codigo === rascunho.c_mun) { window._nfsePerfil.municipioNome = m.nome; atualizarPerfilNfse(); } });
+}
+
+async function buscarIbgePerfilNfse(silencioso) {
+  const { cl } = window._nfsePerfil;
+  const info = document.getElementById('nfp-cmun-info');
+  if (info) info.textContent = 'Buscando no IBGE...';
+  const m = await codigoIbge(cl.municipio, cl.uf);
+  if (!document.getElementById('nfp-cmun')) return;
+  if (m) {
+    document.getElementById('nfp-cmun').value = m.codigo;
+    window._nfsePerfil.municipioNome = m.nome;
+    info.textContent = `${m.nome}/${String(cl.uf).toUpperCase()} — achado pelo município do cadastro`;
+  } else {
+    info.innerHTML = `<span style="color:var(--danger)">Não achei "${escaparTexto(cl.municipio || 'sem município')}/${escaparTexto(cl.uf || '?')}" no IBGE. Confira o endereço no cadastro ou digite o código (Maceió = 2704302).</span>`;
+    if (!silencioso) toast('Município não encontrado no IBGE.', 'error');
+  }
+  atualizarPerfilNfse();
+}
+
+function atualizarPerfilNfse() {
+  const st = window._nfsePerfil;
+  if (!st || !document.getElementById('nfp-resumo')) return;
+  const { cl, rascunho } = st;
+  rascunho.modelo_id = document.getElementById('nfp-modelo').value;
+  rascunho.tomador_padrao_id = document.getElementById('nfp-tomador').value;
+  rascunho.c_mun = nfDig(document.getElementById('nfp-cmun').value);
+  rascunho.regime = document.getElementById('nfp-regime').value;
+  rascunho.c_trib_mun = nfDig(document.getElementById('nfp-ctribmun').value);
+  rascunho.observacao = document.getElementById('nfp-obs').value;
+  const modelo = window._nfse.modelos.find(m => m.id === rascunho.modelo_id);
+  const tom = window._nfse.tomadores.find(t => t.id === rascunho.tomador_padrao_id);
+  const { bloqueios, avisos } = nfseSituacao(cl, rascunho);
+  const mun = st.municipioNome ? `${st.municipioNome} (${rascunho.c_mun})` : (rascunho.c_mun || '—');
+  const desc = !tom ? '—' : tom.tipo_descricao === 'comissao_premio_total'
+    ? 'VALOR DA COMISSÃO: x<br>VALOR DO PREMIO: y<br>VALOR TOTAL DA NF: x + y (= valor da nota)'
+    : escaparTexto(tom.descricao_padrao || 'Nota fiscal referente à comissão do mês de {mes}').replace('{mes}', '<em>mês</em>') + ' <span style="color:#9CA3AF">(você pode mudar na prévia)</span>';
+  const linha = (rot, val) => `<tr><td style="color:#6B7280;padding:3px 10px 3px 0;white-space:nowrap;vertical-align:top">${rot}</td><td style="padding:3px 0">${val}</td></tr>`;
+  document.getElementById('nfp-resumo').innerHTML = `
+    <div style="background:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px;padding:12px 14px;margin-top:4px">
+      <div style="font-weight:600;font-size:13px;margin-bottom:6px">Como a nota deste cliente vai sair</div>
+      <table style="font-size:12.5px;border-collapse:collapse">
+        ${linha('Prestador', `${escaparTexto(cl.razao_social)} — ${nfCnpj(cl.cnpj)}${cl.inscricao_municipal ? ' · IM ' + escaparTexto(cl.inscricao_municipal) : ''}`)}
+        ${linha('Local da prestação', `${escaparTexto(mun)} <span style="color:#9CA3AF">(sempre o município do cliente)</span>`)}
+        ${linha('Código de tributação', modelo ? `${nfCTrib(modelo.c_trib_nac)} / ${rascunho.c_trib_mun || '-'} — representação de qualquer natureza, inclusive comercial` : '—')}
+        ${linha('NBS', modelo?.c_nbs ? `${nfNbs(modelo.c_nbs)} — intermediação na distribuição de mercadorias` : '—')}
+        ${linha('ISS', 'não retido')}
+        ${linha('Simples', rascunho.regime === 'MEI' ? 'MEI — sem alíquota na nota' : `alíquota do Simples ${String(modelo?.p_tot_trib_sn ?? 6).replace('.', ',')}% (alíquota do ISS não é informada)`)}
+        ${linha('Tomador', tom ? `${escaparTexto(tom.nome)} — ${nfCnpj(tom.cnpj)} · ${escaparTexto(tom.municipio || '')}/${escaparTexto(tom.uf || '')}` : '—')}
+        ${linha('Descrição', desc)}
+      </table>
+    </div>
+    ${bloqueios.length ? `<div style="margin-top:10px;background:#FEE2E2;color:#991B1B;border-radius:8px;padding:8px 12px;font-size:12.5px"><strong>Falta para conferir:</strong><ul style="margin:4px 0 0 18px;padding:0">${bloqueios.map(b => `<li>${escaparTexto(b)}</li>`).join('')}</ul></div>` : ''}
+    ${avisos.length ? `<div style="margin-top:8px;background:#FEF3C7;color:#92400E;border-radius:8px;padding:8px 12px;font-size:12.5px"><strong>Atenção:</strong><ul style="margin:4px 0 0 18px;padding:0">${avisos.map(b => `<li>${escaparTexto(b)}</li>`).join('')}</ul></div>` : ''}`;
+  const btn = document.getElementById('nfp-conferir');
+  btn.disabled = bloqueios.length > 0;
+  btn.style.opacity = bloqueios.length ? .5 : 1;
+}
+
+async function salvarPerfilNfse(conferir) {
+  const { cl, rascunho } = window._nfsePerfil;
+  atualizarPerfilNfse();
+  if (conferir && nfseSituacao(cl, rascunho).bloqueios.length) { toast('Resolva as pendências antes de conferir.', 'error'); return; }
+  if (rascunho.c_mun && !/^\d{7}$/.test(rascunho.c_mun)) { toast('O código do município tem 7 números.', 'error'); return; }
+  if (rascunho.c_trib_mun && !/^\d{3}$/.test(rascunho.c_trib_mun)) { toast('O código de tributação municipal tem 3 números (ex.: 010).', 'error'); return; }
+  const anterior = window._nfse.perfilPor[cl.id];
+  const dados = {
+    modelo_id: rascunho.modelo_id || null,
+    tomador_padrao_id: rascunho.tomador_padrao_id || null,
+    c_mun: rascunho.c_mun || null,
+    c_trib_mun: rascunho.c_trib_mun || null,
+    regime: rascunho.regime || null,
+    observacao: rascunho.observacao || null,
+    atualizado_em: new Date().toISOString(),
+    // Mudou algo e não clicou em "Perfil conferido"? Volta para "falta conferir".
+    conferido_em: conferir ? new Date().toISOString() : null
+  };
+  const res = anterior
+    ? await api(`nfse_perfis?cliente_id=eq.${cl.id}`, 'PATCH', dados)
+    : await api('nfse_perfis', 'POST', { cliente_id: cl.id, ...dados });
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar o perfil.', 'error'); return; }
+  window._nfse.perfilPor[cl.id] = res[0];
+  fecharModal('ov-nfse');
+  toast(conferir ? 'Perfil conferido!' : 'Perfil salvo (ainda falta conferir).', 'success');
+  renderNfsePerfis();
+}
+
+// ---- Tomadores ----
+function renderNfseTomadores() {
+  const { tomadores, perfilPor } = window._nfse;
+  const uso = {};
+  Object.values(perfilPor).forEach(p => { if (p.tomador_padrao_id) uso[p.tomador_padrao_id] = (uso[p.tomador_padrao_id] || 0) + 1; });
+  document.getElementById('nfse-corpo').innerHTML = `
+    <div class="card">
+      <div class="card-header"><div class="card-title">Tomadores (quem recebe a nota)</div><button class="btn btn-navy btn-sm" onclick="abrirTomadorNfse()"><i class="ti ti-plus"></i> Novo tomador</button></div>
+      <div class="card-body" style="font-size:12.5px;color:#6B7280;padding-bottom:0">Cada filial é um tomador (o CNPJ muda). A descrição da nota fica amarrada ao tomador: o Atacadão usa as 3 linhas; os outros, texto livre.</div>
+      ${tomadores.length ? `<table class="table">
+        <thead><tr><th>Tomador</th><th>Município</th><th>Descrição da nota</th><th>Clientes</th><th></th></tr></thead>
+        <tbody>${tomadores.map(t => `<tr>
+          <td><div style="font-weight:500">${escaparTexto(t.nome)}</div><div style="font-size:11px;color:#9CA3AF">${nfCnpj(t.cnpj)}</div></td>
+          <td style="font-size:13px">${escaparTexto(t.municipio || '—')}/${escaparTexto(t.uf || '')}${t.c_mun ? '' : '<div style="font-size:11px;color:var(--danger)">sem código IBGE</div>'}</td>
+          <td style="font-size:12.5px">${t.tipo_descricao === 'comissao_premio_total' ? '<span class="badge badge-navy">3 linhas: comissão, prêmio e total</span>' : escaparTexto(t.descricao_padrao || '')}</td>
+          <td>${uso[t.id] || 0}</td>
+          <td style="white-space:nowrap"><button class="btn btn-sm" onclick="abrirTomadorNfse('${t.id}')"><i class="ti ti-pencil"></i></button>
+            <button class="btn btn-sm btn-danger" onclick="excluirTomadorNfse('${t.id}')"><i class="ti ti-trash"></i></button></td>
+        </tr>`).join('')}</tbody></table>` : '<div class="empty-state">Nenhum tomador ainda.</div>'}
+    </div>`;
+}
+
+function abrirTomadorNfse(id) {
+  const t = window._nfse.tomadores.find(x => x.id === id) || { tipo_descricao: 'livre', descricao_padrao: 'Nota fiscal referente à comissão do mês de {mes}' };
+  const campo = (idc, rot, val, extra = '') => `<div class="field"><label>${rot}</label><input id="${idc}" value="${escaparTexto(val || '')}" ${extra}></div>`;
+  document.getElementById('nfse-modal').innerHTML = `
+    <div class="modal-title">${id ? 'Editar tomador' : 'Novo tomador'}</div>
+    <div class="modal-sub">Digite o CNPJ e clique na lupa: o resto vem da Receita.</div>
+    <div class="field"><label>CNPJ</label><div style="display:flex;gap:6px"><input id="nft-cnpj" value="${escaparTexto(nfCnpj(t.cnpj || '') === '—' ? '' : nfCnpj(t.cnpj))}" placeholder="00.000.000/0000-00">
+      <button class="btn btn-sm" onclick="buscarCnpjTomadorNfse()"><i class="ti ti-search"></i></button></div><div id="nft-status" style="font-size:11px;margin-top:3px"></div></div>
+    ${campo('nft-nome', 'Nome (razão social)', t.nome)}
+    <div class="grid-2" style="gap:10px">
+      ${campo('nft-cep', 'CEP', t.cep)}${campo('nft-cmun', 'Código IBGE do município', t.c_mun, 'maxlength="7"')}
+      ${campo('nft-municipio', 'Município', t.municipio)}${campo('nft-uf', 'UF', t.uf, 'maxlength="2"')}
+      ${campo('nft-logradouro', 'Logradouro', t.logradouro)}${campo('nft-numero', 'Número', t.numero)}
+      ${campo('nft-complemento', 'Complemento', t.complemento)}${campo('nft-bairro', 'Bairro', t.bairro)}
+    </div>
+    <div class="field"><label>Descrição da nota</label>
+      <select id="nft-tipo" onchange="document.getElementById('nft-livre').style.display=this.value==='livre'?'':'none'">
+        <option value="comissao_premio_total" ${t.tipo_descricao === 'comissao_premio_total' ? 'selected' : ''}>3 linhas: comissão, prêmio e total (exigência do Atacadão)</option>
+        <option value="livre" ${t.tipo_descricao !== 'comissao_premio_total' ? 'selected' : ''}>Texto livre</option>
+      </select></div>
+    <div class="field" id="nft-livre" style="${t.tipo_descricao === 'comissao_premio_total' ? 'display:none' : ''}"><label>Texto padrão (use {mes} para o mês da comissão; dá para mudar em cada nota)</label>
+      <textarea id="nft-desc">${escaparTexto(t.descricao_padrao || '')}</textarea></div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" onclick="fecharModal('ov-nfse')">Cancelar</button>
+      <button class="btn btn-navy" onclick="salvarTomadorNfse(${id ? `'${id}'` : ''})"><i class="ti ti-device-floppy"></i> Salvar</button>
+    </div>`;
+  document.getElementById('ov-nfse').classList.add('show');
+}
+
+async function buscarCnpjTomadorNfse() {
+  const cnpj = nfDig(document.getElementById('nft-cnpj').value);
+  const st = document.getElementById('nft-status');
+  if (cnpj.length !== 14) { st.textContent = 'O CNPJ tem 14 números.'; st.style.color = 'var(--danger)'; return; }
+  st.textContent = 'Buscando na Receita...'; st.style.color = '#9CA3AF';
+  try {
+    const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`);
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    const por = { 'nft-nome': d.razao_social, 'nft-cep': d.cep, 'nft-municipio': d.municipio, 'nft-uf': d.uf, 'nft-logradouro': [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), 'nft-numero': d.numero, 'nft-complemento': d.complemento, 'nft-bairro': d.bairro, 'nft-cmun': d.codigo_municipio_ibge };
+    Object.entries(por).forEach(([k, v]) => { if (v != null && v !== '') document.getElementById(k).value = String(v); });
+    if (!d.codigo_municipio_ibge) { const m = await codigoIbge(d.municipio, d.uf); if (m) document.getElementById('nft-cmun').value = m.codigo; }
+    st.textContent = `Achado ✓ ${d.descricao_situacao_cadastral ? '— situação: ' + d.descricao_situacao_cadastral : ''}`; st.style.color = 'var(--success)';
+  } catch (e) { st.textContent = 'Não achei esse CNPJ (ou o serviço está fora). Preencha à mão.'; st.style.color = 'var(--danger)'; }
+}
+
+async function salvarTomadorNfse(id) {
+  const v = k => document.getElementById(k).value.trim();
+  const dados = {
+    cnpj: nfDig(v('nft-cnpj')), nome: v('nft-nome'), cep: nfDig(v('nft-cep')) || null, c_mun: nfDig(v('nft-cmun')) || null,
+    municipio: v('nft-municipio') || null, uf: v('nft-uf').toUpperCase() || null, logradouro: v('nft-logradouro') || null, numero: v('nft-numero') || null,
+    complemento: v('nft-complemento') || null, bairro: v('nft-bairro') || null, tipo_descricao: v('nft-tipo'),
+    descricao_padrao: v('nft-tipo') === 'livre' ? (v('nft-desc') || 'Nota fiscal referente à comissão do mês de {mes}') : null
+  };
+  if (dados.cnpj.length !== 14) { toast('CNPJ do tomador inválido.', 'error'); return; }
+  if (!dados.nome) { toast('Falta o nome do tomador.', 'error'); return; }
+  if (!/^\d{7}$/.test(dados.c_mun || '')) { toast('Falta o código IBGE do município (7 números). Ele é obrigatório na nota.', 'error'); return; }
+  if (!/^\d{8}$/.test(dados.cep || '')) { toast('Falta o CEP do tomador (8 números).', 'error'); return; }
+  if (window._nfse.tomadores.some(t => t.cnpj === dados.cnpj && t.id !== id)) { toast('Esse CNPJ já está cadastrado como tomador.', 'error'); return; }
+  const res = id ? await api(`nfse_tomadores?id=eq.${id}`, 'PATCH', dados) : await api('nfse_tomadores', 'POST', dados);
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar o tomador.', 'error'); return; }
+  const lista = window._nfse.tomadores.filter(t => t.id !== res[0].id);
+  lista.push(res[0]);
+  window._nfse.tomadores = lista.sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
+  fecharModal('ov-nfse');
+  toast('Tomador salvo!', 'success');
+  renderNfse();
+}
+
+async function excluirTomadorNfse(id) {
+  const t = window._nfse.tomadores.find(x => x.id === id);
+  const usando = Object.values(window._nfse.perfilPor).filter(p => p.tomador_padrao_id === id).length;
+  if (usando) { toast(`${usando} cliente(s) usam esse tomador como padrão. Troque no perfil deles antes.`, 'error'); return; }
+  if (!t || !confirm(`Excluir o tomador ${t.nome}?`)) return;
+  const res = await api(`nfse_tomadores?id=eq.${id}`, 'DELETE');
+  if (res && res.code) { toast('Não deu para excluir: já tem nota ligada a este tomador.', 'error'); return; }
+  window._nfse.tomadores = window._nfse.tomadores.filter(x => x.id !== id);
+  renderNfse();
+}
+
+// ---- Modelos ----
+function renderNfseModelos() {
+  const { modelos, perfilPor } = window._nfse;
+  const uso = {};
+  Object.values(perfilPor).forEach(p => { if (p.modelo_id) uso[p.modelo_id] = (uso[p.modelo_id] || 0) + 1; });
+  document.getElementById('nfse-corpo').innerHTML = `
+    <div class="card">
+      <div class="card-header"><div class="card-title">Modelos de nota</div><button class="btn btn-navy btn-sm" onclick="abrirModeloNfse()"><i class="ti ti-plus"></i> Novo modelo</button></div>
+      <div class="card-body" style="font-size:12.5px;color:#6B7280;padding-bottom:0">O CNAE não vai na nota (o padrão nacional não tem esse campo). Ele só serve para o sistema <strong>sugerir</strong> o modelo de cada cliente. Se o CNAE não bater com nenhum modelo, o sistema não chuta: você escolhe.</div>
+      <table class="table">
+        <thead><tr><th>Modelo</th><th>CNAEs que sugerem</th><th>Cód. tributação</th><th>NBS</th><th>Simples</th><th>Clientes</th><th></th></tr></thead>
+        <tbody>${modelos.map(m => `<tr style="${m.ativo === false ? 'opacity:.5' : ''}">
+          <td style="font-weight:500">${escaparTexto(m.nome)}${m.ativo === false ? ' <span class="badge">inativo</span>' : ''}</td>
+          <td style="font-size:12px">${String(m.cnaes || '').split(',').filter(Boolean).map(nfCnae).join(', ') || '—'}</td>
+          <td>${nfCTrib(m.c_trib_nac)}</td><td>${nfNbs(m.c_nbs) || '—'}</td><td>${String(m.p_tot_trib_sn ?? '').replace('.', ',')}%</td>
+          <td>${uso[m.id] || 0}</td>
+          <td><button class="btn btn-sm" onclick="abrirModeloNfse('${m.id}')"><i class="ti ti-pencil"></i></button></td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+}
+
+function abrirModeloNfse(id) {
+  const m = window._nfse.modelos.find(x => x.id === id) || { c_trib_nac: '100901', c_nbs: '102010000', p_tot_trib_sn: 6, ativo: true };
+  document.getElementById('nfse-modal').innerHTML = `
+    <div class="modal-title">${id ? 'Editar modelo' : 'Novo modelo'}</div>
+    <div class="modal-sub">Mudar um modelo afeta todas as notas novas dos clientes que usam ele.</div>
+    <div class="field"><label>Nome</label><input id="nfm-nome" value="${escaparTexto(m.nome || '')}"></div>
+    <div class="field"><label>CNAEs que sugerem este modelo (separados por vírgula)</label><input id="nfm-cnaes" value="${escaparTexto(String(m.cnaes || '').split(',').filter(Boolean).map(nfCnae).join(', '))}" placeholder="4617-6/00, 4618-4/01"></div>
+    <div class="grid-2" style="gap:10px">
+      <div class="field"><label>Código de tributação nacional</label><input id="nfm-ctrib" value="${nfCTrib(m.c_trib_nac)}" placeholder="10.09.01"></div>
+      <div class="field"><label>NBS</label><input id="nfm-nbs" value="${nfNbs(m.c_nbs)}" placeholder="1.0201.00.00"></div>
+      <div class="field"><label>Alíquota do Simples (%)</label><input id="nfm-psn" type="number" step="0.01" value="${m.p_tot_trib_sn ?? ''}"></div>
+      <div class="field"><label>Situação</label><select id="nfm-ativo"><option value="1" ${m.ativo !== false ? 'selected' : ''}>Ativo</option><option value="0" ${m.ativo === false ? 'selected' : ''}>Inativo</option></select></div>
+    </div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" onclick="fecharModal('ov-nfse')">Cancelar</button>
+      <button class="btn btn-navy" onclick="salvarModeloNfse(${id ? `'${id}'` : ''})"><i class="ti ti-device-floppy"></i> Salvar</button>
+    </div>`;
+  document.getElementById('ov-nfse').classList.add('show');
+}
+
+async function salvarModeloNfse(id) {
+  const v = k => document.getElementById(k).value.trim();
+  const cnaes = v('nfm-cnaes').split(/[,;\s]+/).map(nfDig).filter(Boolean);
+  const dados = { nome: v('nfm-nome'), cnaes: cnaes.join(',') || null, c_trib_nac: nfDig(v('nfm-ctrib')), c_nbs: nfDig(v('nfm-nbs')) || null, p_tot_trib_sn: parseFloat(v('nfm-psn').replace(',', '.')), ativo: v('nfm-ativo') === '1' };
+  if (!dados.nome) { toast('Falta o nome do modelo.', 'error'); return; }
+  if (cnaes.some(x => x.length !== 7)) { toast('Cada CNAE tem 7 números (ex.: 4617-6/00).', 'error'); return; }
+  if (!/^\d{6}$/.test(dados.c_trib_nac)) { toast('O código de tributação tem 6 números (ex.: 10.09.01).', 'error'); return; }
+  if (dados.c_nbs && !/^\d{9}$/.test(dados.c_nbs)) { toast('A NBS tem 9 números (ex.: 1.0201.00.00).', 'error'); return; }
+  if (!(dados.p_tot_trib_sn >= 0 && dados.p_tot_trib_sn < 100)) { toast('Alíquota do Simples inválida.', 'error'); return; }
+  const outro = window._nfse.modelos.find(x => x.id !== id && x.ativo !== false && String(x.cnaes || '').split(',').some(c => cnaes.includes(c)));
+  if (outro && dados.ativo) { toast(`Um CNAE daqui já está no modelo "${outro.nome}". Cada CNAE só pode sugerir um modelo.`, 'error'); return; }
+  const res = id ? await api(`nfse_modelos?id=eq.${id}`, 'PATCH', dados) : await api('nfse_modelos', 'POST', dados);
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar o modelo.', 'error'); return; }
+  window._nfse.modelos = window._nfse.modelos.filter(x => x.id !== res[0].id).concat(res[0]).sort((a, b) => a.nome.localeCompare(b.nome));
+  fecharModal('ov-nfse');
+  toast('Modelo salvo!', 'success');
+  renderNfse();
 }
 
 function fecharModal(id) { document.getElementById(id).classList.remove('show'); }

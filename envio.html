@@ -122,17 +122,51 @@ function paraNumero(s) {
 }
 function paraTexto(n) { return n == null ? '' : n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
+const r2 = n => Math.round(n * 100) / 100;
+const digitos = n => String(Math.round(n * 100));
+
 // Lê comissão, prêmio e total do texto do print.
+// Cada valor é procurado só no trecho do seu rótulo (até o próximo rótulo), para não "pegar" o valor da linha de baixo.
+// Prêmio escrito "R$-" (ou só "R$", ou "-") = zero. Total = comissão + prêmio: se faltar um, ele é calculado.
 function lerValores(texto) {
   const t = texto.replace(/\s+/g, ' ');
-  const DIN = '(?:R\\s?\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})*,\\d{2}|\\d+,\\d{2})';
-  const achar = rotulo => { const m = t.match(new RegExp(rotulo + '[^\\d]{0,40}?' + DIN, 'i')); return m ? paraNumero(m[1]) : null; };
-  let comissao = achar('comiss\\S{0,4}');
-  let premio = achar('pr\\S{0,2}mio');
-  let total = achar('total');
-  if (total == null && comissao != null && premio != null) total = Math.round((comissao + premio) * 100) / 100;
-  if (premio == null && comissao != null && total != null && total >= comissao) premio = Math.round((total - comissao) * 100) / 100;
-  return { comissao, premio, total };
+  const DIN = /(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})/;
+  const rotulos = [
+    ['comissao', /comiss\S{0,4}/i],
+    ['premio', /pr\S{0,2}mio/i],
+    ['total', /total/i]
+  ].map(([nome, re]) => { const m = t.match(re); return m ? { nome, ini: m.index, fim: m.index + m[0].length } : null; }).filter(Boolean)
+   .sort((a, b) => a.ini - b.ini);
+  const v = { comissao: null, premio: null, total: null };
+  const zeroExplicito = {};
+  rotulos.forEach((r, i) => {
+    const prox = rotulos[i + 1];
+    let trecho = t.slice(r.fim, prox ? prox.ini : r.fim + 80);
+    const corte = trecho.search(/\bDATA\b|\bVENC/i);
+    if (corte >= 0) trecho = trecho.slice(0, corte);
+    const m = trecho.match(DIN);
+    if (m) v[r.nome] = paraNumero(m[1]);
+    // Prêmio sem número: com traço ("R$-") é zero de verdade; sem traço (texto ilegível) é um zero provisório.
+    else if (r.nome === 'premio' && /[-–—]|R\$/.test(trecho)) { v.premio = 0; zeroExplicito.premio = /[-–—]/.test(trecho); }
+  });
+  // Zero provisório no prêmio e comissão/total lidos: o prêmio é a diferença.
+  if (v.premio === 0 && !zeroExplicito.premio && v.comissao != null && v.total != null && v.total > v.comissao) v.premio = r2(v.total - v.comissao);
+  // "$" lido como número a mais (R$3.109,31 → 13.109,31): se os dígitos terminam com o valor esperado, usa o esperado.
+  if (v.comissao != null && v.premio != null && v.total != null && Math.abs(v.comissao + v.premio - v.total) > 0.009) {
+    const espCom = r2(v.total - v.premio), espTot = r2(v.comissao + v.premio);
+    if (espCom > 0 && digitos(v.comissao).length > digitos(espCom).length && digitos(v.comissao).endsWith(digitos(espCom))) v.comissao = espCom;
+    else if (digitos(v.total).length > digitos(espTot).length && digitos(v.total).endsWith(digitos(espTot))) v.total = espTot;
+  }
+  // Completa o que faltou pela regra total = comissão + prêmio.
+  if (v.comissao == null && v.total != null && v.premio != null && v.total >= v.premio) v.comissao = r2(v.total - v.premio);
+  if (v.premio == null && v.comissao != null && v.total != null && v.total >= v.comissao) v.premio = r2(v.total - v.comissao);
+  if (v.total == null && v.comissao != null && v.premio != null) v.total = r2(v.comissao + v.premio);
+  return v;
+}
+
+const qtdLidos = v => ['comissao', 'premio', 'total'].filter(k => v[k] != null).length;
+function leituraCompleta(v) {
+  return v.comissao != null && v.premio != null && v.total != null && Math.abs(v.comissao + v.premio - v.total) <= 0.009;
 }
 
 function carregarScript(src, integridade) {
@@ -157,18 +191,41 @@ function imagemParaCanvas(file) {
       const ctx = c.getContext('2d');
       ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
       ctx.drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(url); ok(c);
+      URL.revokeObjectURL(url); ok(tratarParaLeitura(c));
     };
     img.onerror = () => { URL.revokeObjectURL(url); falha(new Error('imagem não abriu')); };
     img.src = url;
   });
 }
 
-async function ocr(canvas) {
+// Deixa em tons de cinza e, se o fundo for escuro (letra branca, modo escuro do celular), inverte as cores:
+// o leitor acerta muito mais com letra escura em fundo claro.
+function tratarParaLeitura(c) {
+  const ctx = c.getContext('2d');
+  const d = ctx.getImageData(0, 0, c.width, c.height), p = d.data;
+  let soma = 0;
+  for (let i = 0; i < p.length; i += 4) { const g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]; p[i] = p[i + 1] = p[i + 2] = g; soma += g; }
+  if (soma / (p.length / 4) < 128) for (let i = 0; i < p.length; i += 4) { p[i] = p[i + 1] = p[i + 2] = 255 - p[i]; }
+  ctx.putImageData(d, 0, 0);
+  return c;
+}
+
+// Lê o texto. Se a 1ª leitura não achar os 3 valores certinhos, tenta de novo em outro modo (texto solto)
+// e fica com a leitura mais completa. Devolve { texto, valores }.
+async function lerCanvas(canvas) {
   if (typeof Tesseract === 'undefined') await carregarScript(TESSERACT_URL, TESSERACT_SRI);
   const worker = await Tesseract.createWorker('por', 1, { langPath: TESSERACT_LANG });
-  try { const { data } = await worker.recognize(canvas); return data.text || ''; }
-  finally { worker.terminate().catch(() => {}); }
+  try {
+    let melhor = null;
+    for (const psm of ['6', '3', '11']) {   // 6 = bloco de texto (padrão), 3 = página, 11 = texto solto
+      await worker.setParameters({ tessedit_pageseg_mode: psm });
+      const texto = (await worker.recognize(canvas)).data.text || '';
+      const valores = lerValores(texto);
+      if (!melhor || (leituraCompleta(valores) && !leituraCompleta(melhor.valores)) || (!leituraCompleta(melhor.valores) && qtdLidos(valores) > qtdLidos(melhor.valores))) melhor = { texto, valores };
+      if (leituraCompleta(melhor.valores)) break;
+    }
+    return melhor;
+  } finally { worker.terminate().catch(() => {}); }
 }
 
 async function lerPDF(file) {
@@ -177,12 +234,12 @@ async function lerPDF(file) {
   const page = await pdf.getPage(1);
   const conteudo = await page.getTextContent();
   const texto = conteudo.items.map(i => i.str).join(' ');
-  if (/comiss|total/i.test(texto)) return texto;
+  if (/comiss|total/i.test(texto)) return { texto, valores: lerValores(texto) };
   const vp = page.getViewport({ scale: 2.5 });
   const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
   const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
   await page.render({ canvasContext: ctx, viewport: vp }).promise;
-  return ocr(c);
+  return lerCanvas(tratarParaLeitura(c));
 }
 
 async function escolherArquivo() {
@@ -201,8 +258,9 @@ async function escolherArquivo() {
   status('⏳ Lendo os valores do print… (na primeira vez pode levar alguns segundos)', 'info');
   atualizarBotao();
   try {
-    textoLido = ehPDF ? await lerPDF(file) : await ocr(await imagemParaCanvas(file));
-    const v = lerValores(textoLido);
+    const leitura = ehPDF ? await lerPDF(file) : await lerCanvas(await imagemParaCanvas(file));
+    textoLido = leitura.texto;
+    const v = leitura.valores;
     if (v.comissao != null) $('v-comissao').value = paraTexto(v.comissao);
     if (v.premio != null) $('v-premio').value = paraTexto(v.premio);
     if (v.total != null) $('v-total').value = paraTexto(v.total);

@@ -6357,7 +6357,7 @@ async function pagPrints() {
   envios.forEach(e => (enviosPor[e.cliente_id] = enviosPor[e.cliente_id] || []).push(e));
   const lista = (Array.isArray(clientes) ? clientes : [])
     .filter(cl => linkPor[cl.id] || enviosPor[cl.id] || (naTarefa.has(cl.id) && (cl.status || 'Ativo') === 'Ativo'));
-  window._prints = { lista, linkPor, enviosPor };
+  window._prints = { lista, linkPor, enviosPor, sel: new Set(), visiveis: [] };
 
   c.innerHTML = `
     <div class="page-header">
@@ -6382,9 +6382,94 @@ async function pagPrints() {
         <div style="display:flex;gap:6px;flex-wrap:wrap" id="prints-filtros"></div>
         <input id="prints-busca" placeholder="Buscar cliente..." oninput="renderPrints()" style="height:34px;padding:0 10px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px;width:220px">
       </div>
+      <div id="prints-acoes" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--border)"></div>
       <div id="prints-tabela"></div>
-    </div>`;
+    </div>
+    <div class="overlay" id="prints-fila-modal" onclick="if(event.target===this)fecharFilaPrints()"><div class="modal" style="width:620px" id="prints-fila"></div></div>`;
   renderPrints();
+}
+
+// ---- Seleção em lote: criar links e enviar pelo WhatsApp em fila ----
+// O WhatsApp não deixa enviar sozinho (sem API oficial): a fila abre uma conversa por vez,
+// já com a mensagem e o link, e ela só aperta Enter. O sistema lembra quem já foi aberto no mês.
+function chaveEnviadosPrints() { return `links_print_enviados_${anoSel}_${mesSel}`; }
+function enviadosPrints() { try { return JSON.parse(localStorage.getItem(chaveEnviadosPrints()) || '{}'); } catch { return {}; } }
+function marcarEnviadoPrint(clienteId) { const m = enviadosPrints(); m[clienteId] = new Date().toISOString(); localStorage.setItem(chaveEnviadosPrints(), JSON.stringify(m)); }
+
+function marcarPrintSel(clienteId, marcado) {
+  const s = window._prints.sel;
+  marcado ? s.add(clienteId) : s.delete(clienteId);
+  renderAcoesPrints();
+}
+function marcarTodosPrints(marcado) {
+  const s = window._prints.sel;
+  window._prints.visiveis.forEach(id => marcado ? s.add(id) : s.delete(id));
+  renderPrints();
+}
+
+function renderAcoesPrints() {
+  const { sel, linkPor, visiveis } = window._prints;
+  const box = document.getElementById('prints-acoes');
+  if (!box) return;
+  const ids = [...sel];
+  const semLink = ids.filter(id => !linkPor[id]).length;
+  const comLink = ids.filter(id => linkPor[id]).length;
+  const todosMarcados = visiveis.length && visiveis.every(id => sel.has(id));
+  box.innerHTML = `
+    <label style="display:flex;gap:6px;align-items:center;font-size:13px;cursor:pointer"><input type="checkbox" ${todosMarcados ? 'checked' : ''} onchange="marcarTodosPrints(this.checked)"> Marcar todos deste filtro (${visiveis.length})</label>
+    <span style="font-size:13px;color:#6B7280;margin-left:6px">${ids.length ? `<strong>${ids.length}</strong> marcado(s)` : 'Nenhum marcado'}</span>
+    <span style="flex:1"></span>
+    <button class="btn btn-sm btn-navy" ${semLink ? '' : 'disabled'} onclick="criarLinksSelecionados()"><i class="ti ti-link-plus"></i> Criar link dos marcados${semLink ? ` (${semLink})` : ''}</button>
+    <button class="btn btn-sm btn-success" ${comLink ? '' : 'disabled'} onclick="abrirFilaPrints()"><i class="ti ti-brand-whatsapp"></i> Enviar para os marcados${comLink ? ` (${comLink})` : ''}</button>
+    ${ids.length ? `<button class="btn btn-sm" onclick="window._prints.sel.clear();renderPrints()">Limpar</button>` : ''}`;
+}
+
+async function criarLinksSelecionados() {
+  const { sel, linkPor } = window._prints;
+  const ids = [...sel].filter(id => !linkPor[id]);
+  if (!ids.length) return;
+  if (!confirm(`Criar o link de ${ids.length} cliente(s)?\n\nCada um recebe um link só dele. Nada é enviado agora.`)) return;
+  const res = await api('links_envio_print', 'POST', ids.map(id => ({ cliente_id: id, token: novoTokenEnvio() })));
+  if (!Array.isArray(res)) { toast('Não consegui criar os links. Nada foi alterado.', 'error'); return; }
+  res.forEach(l => { linkPor[l.cliente_id] = l; });
+  renderPrints();
+  toast(`${res.length} link(s) criado(s). Agora é só clicar em "Enviar para os marcados".`, 'success');
+}
+
+function abrirFilaPrints() {
+  const { sel, linkPor, lista } = window._prints;
+  window._prints.fila = lista.filter(cl => sel.has(cl.id) && linkPor[cl.id]).map(cl => cl.id);
+  document.getElementById('prints-fila-modal').classList.add('show');
+  renderFilaPrints();
+}
+function fecharFilaPrints() { document.getElementById('prints-fila-modal').classList.remove('show'); renderPrints(); }
+
+function renderFilaPrints() {
+  const { fila, lista } = window._prints;
+  const env = enviadosPrints();
+  const cls = fila.map(id => lista.find(x => x.id === id)).filter(Boolean);
+  const proximo = cls.find(cl => !env[cl.id] && (cl.telefone || '').replace(/\D/g, ''));
+  const feitos = cls.filter(cl => env[cl.id]).length;
+  document.getElementById('prints-fila').innerHTML = `
+    <div class="modal-title">Enviar o link pelo WhatsApp — ${feitos} de ${cls.length}</div>
+    <div class="modal-sub">Clique em <strong>Abrir próximo</strong>: o WhatsApp abre na conversa do cliente com a mensagem e o link prontos. Aperte <strong>Enter</strong> lá, volte aqui e clique de novo.</div>
+    <div style="margin:10px 0">${proximo
+      ? `<button class="btn btn-success" style="width:100%;justify-content:center;height:44px;font-size:15px" onclick="abrirProximoFilaPrints('${proximo.id}')"><i class="ti ti-brand-whatsapp"></i> Abrir próximo: ${escaparTexto(proximo.razao_social)}</button>`
+      : `<div style="text-align:center;padding:12px;background:#ECFDF5;border-radius:8px;color:#065F46;font-weight:500"><i class="ti ti-circle-check"></i> Todos da fila foram abertos.</div>`}</div>
+    <div style="max-height:320px;overflow-y:auto"><table class="table"><tbody>${cls.map(cl => {
+      const tel = (cl.telefone || '').replace(/\D/g, '');
+      const feito = env[cl.id];
+      return `<tr><td style="${feito ? 'color:#9CA3AF;text-decoration:line-through' : ''}">${escaparTexto(cl.razao_social)}</td>
+        <td style="font-size:12px">${feito ? `<span class="badge badge-success">aberto ${new Date(feito).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>`
+          : tel ? '<span style="color:#9CA3AF">na fila</span>' : `<button class="btn btn-sm" onclick="whatsLinkPrint('${cl.id}')" title="Copia a mensagem com o link"><i class="ti ti-copy"></i> sem telefone: copiar</button>`}</td>
+        <td style="text-align:right">${feito ? `<button class="btn btn-sm" onclick="abrirProximoFilaPrints('${cl.id}')" title="Abrir de novo">reenviar</button>` : ''}</td></tr>`;
+    }).join('')}</tbody></table></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="fecharFilaPrints()">Fechar</button></div>`;
+}
+
+function abrirProximoFilaPrints(clienteId) {
+  whatsLinkPrint(clienteId);
+  renderFilaPrints();
 }
 
 function renderPrints() {
@@ -6412,9 +6497,12 @@ function renderPrints() {
     if (filtroPrints === 'semlink') return !linkPor[cl.id];
     return true;
   });
+  window._prints.visiveis = linhas.map(cl => cl.id);
+  renderAcoesPrints();
   if (!linhas.length) { document.getElementById('prints-tabela').innerHTML = '<div class="empty-state"><i class="ti ti-mood-empty"></i>Nenhum cliente neste filtro.</div>'; return; }
+  const enviadosMes = enviadosPrints();
   document.getElementById('prints-tabela').innerHTML = `<table class="table">
-    <thead><tr><th style="width:28%">Cliente</th><th style="width:24%">Link</th><th>Print de ${meses[mesSel]}</th></tr></thead>
+    <thead><tr><th style="width:32px"></th><th style="width:28%">Cliente</th><th style="width:24%">Link</th><th>Print de ${meses[mesSel]}</th></tr></thead>
     <tbody>${linhas.map(cl => {
       const link = linkPor[cl.id];
       const env = enviosPor[cl.id] || [];
@@ -6445,7 +6533,8 @@ function renderPrints() {
           </div>
         </div>`).join('')
         : `<span style="font-size:12px;color:#9CA3AF">${link ? 'Ainda não enviou' : '—'}</span>`;
-      return `<tr><td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>${cl.telefone ? '' : '<div style="font-size:11px;color:var(--danger)">sem telefone no cadastro</div>'}</td><td>${colLink}</td><td>${colEnvio}</td></tr>`;
+      const abertoEm = enviadosMes[cl.id];
+      return `<tr><td><input type="checkbox" ${window._prints.sel.has(cl.id) ? 'checked' : ''} onchange="marcarPrintSel('${cl.id}', this.checked)"></td><td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>${cl.telefone ? '' : '<div style="font-size:11px;color:var(--danger)">sem telefone no cadastro</div>'}</td><td>${colLink}${abertoEm && link ? `<div style="font-size:11px;color:#059669;margin-top:4px"><i class="ti ti-brand-whatsapp"></i> link enviado ${new Date(abertoEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>` : ''}</td><td>${colEnvio}</td></tr>`;
     }).join('')}</tbody></table>`;
 }
 
@@ -6484,6 +6573,7 @@ function whatsLinkPrint(clienteId) {
     return;
   }
   window.open(`whatsapp://send?phone=${tel.startsWith('55') ? tel : '55' + tel}&text=${encodeURIComponent(msg)}`, '_blank');
+  marcarEnviadoPrint(clienteId);
 }
 
 async function verPrint(id) {

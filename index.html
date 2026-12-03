@@ -144,6 +144,7 @@
       <div class="nav-item" onclick="ir('legalizacao',this)"><i class="ti ti-file-certificate"></i> Legalização</div>
       <div class="nav-item" onclick="ir('empresas',this)"><i class="ti ti-building"></i> Gestão Documental</div>
       <div class="nav-item" onclick="ir('lotes',this)"><i class="ti ti-cloud-upload"></i> Upload e Download</div>
+      <div class="nav-item" onclick="ir('prints',this)"><i class="ti ti-photo-up"></i> Prints de Comissão</div>
       <div class="nav-item" onclick="ir('certificados',this)"><i class="ti ti-certificate"></i> Certificado Digital</div>
       <div class="nav-item" onclick="ir('processos',this)"><i class="ti ti-list-check"></i> Processos</div>
       <div class="nav-section">Financeiro</div>
@@ -314,15 +315,16 @@ document.getElementById('login-btn').onclick = login;
 document.getElementById('login-senha').onkeydown = e => { if(e.key==='Enter') login(); };
 
 // NAVEGAÇÃO
-const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
+const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', prints:'Prints de Comissão', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
 function ir(pag, el) {
+  if (typeof fecharComoFazer === 'function') fecharComoFazer();
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   if (el) el.classList.add('active');
   else { const ni = document.querySelector(`.nav-item[onclick*="${pag}"]`); if(ni) ni.classList.add('active'); }
   document.getElementById('page-title').textContent = titulos[pag] || pag;
   const c = document.getElementById('content');
   c.innerHTML = '<div style="text-align:center;padding:40px;color:#9CA3AF"><i class="ti ti-loader" style="font-size:32px"></i><br>Carregando...</div>';
-  setTimeout(() => { if(pag==='dashboard') pagDashboard(); else if(pag==='clientes') pagClientes(); else if(pag==='demandas') pagDemandas(); else if(pag==='legalizacao') pagLegalizacao(); else if(pag==='recebleg') pagReceberLeg(); else if(pag==='fatgeral') pagFaturamentoGeral(); else if(pag==='empresas') pagEmpresas(); else if(pag==='lotes') pagLotes(); else if(pag==='certificados') pagCertificados(); else if(pag==='processos') pagProcessos(); else if(pag==='receber') pagReceber(); else if(pag==='pagar') pagPagar(); else if(pag==='relatorios') pagRelatorios(); else if(pag==='configuracoes') pagConfig(); }, 200);
+  setTimeout(() => { if(pag==='dashboard') pagDashboard(); else if(pag==='clientes') pagClientes(); else if(pag==='demandas') pagDemandas(); else if(pag==='legalizacao') pagLegalizacao(); else if(pag==='recebleg') pagReceberLeg(); else if(pag==='fatgeral') pagFaturamentoGeral(); else if(pag==='empresas') pagEmpresas(); else if(pag==='lotes') pagLotes(); else if(pag==='prints') pagPrints(); else if(pag==='certificados') pagCertificados(); else if(pag==='processos') pagProcessos(); else if(pag==='receber') pagReceber(); else if(pag==='pagar') pagPagar(); else if(pag==='relatorios') pagRelatorios(); else if(pag==='configuracoes') pagConfig(); }, 200);
 }
 
 function toast(msg, tipo='') { const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast show ${tipo}`; setTimeout(()=>t.className='toast',3000); }
@@ -414,11 +416,11 @@ let clientesTodos = [];
 function renderLinhasClientes(lista) {
   if (lista.length === 0) return '<tr><td colspan="7"><div class="empty-state"><i class="ti ti-users"></i>Nenhum cliente encontrado.</div></td></tr>';
   return lista.map(cl => `<tr>
-    <td><div style="font-weight:500">${cl.razao_social}</div><div style="font-size:11px;color:#9CA3AF">${cl.nome_fantasia||''}</div></td>
+    <td><div style="font-weight:500">${cl.razao_social}</div><div style="font-size:11px;color:#9CA3AF">${cl.nome_fantasia||''}</div>${(() => { const f = PENDENCIAS_CLIENTE.filter(p => filtroClientePend.includes(p.id) && p.falta(cl)).map(p => p.rotulo); return f.length ? `<div style="font-size:11px;color:var(--danger)">falta: ${f.join(', ')}</div>` : ''; })()}</td>
     <td>${cl.cnpj||'—'}</td>
     <td><span class="badge badge-info">${cl.regime||'—'}</span></td>
     <td>${cl.segmento||'—'}</td>
-    <td>${fmt(cl.honorario)}</td>
+    <td${Number(cl.honorario) > 0 ? '' : ' style="color:var(--danger);font-weight:600"'}>${fmt(cl.honorario)}</td>
     <td><span class="badge ${cl.status==='Cancelado'?'badge-danger':cl.status==='Suspenso'?'badge-warning':'badge-success'}">${cl.status||'Ativo'}</span></td>
     <td><div style="display:flex;gap:6px">
       <button class="btn btn-sm" onclick="editarCliente('${cl.id}')"><i class="ti ti-edit"></i></button>
@@ -428,6 +430,44 @@ function renderLinhasClientes(lista) {
 }
 
 let filtroClienteStatus = 'ativos';
+let filtroClientePend = [];
+let filtroClienteRegime = '';
+let filtroClienteSegmento = '';
+let filtroClienteBusca = '';
+let clientesComTarefa = null;
+
+const cliVazio = v => !String(v == null ? '' : v).trim();
+const attrSeguro = v => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+// O que pode faltar no cadastro. "rotulo" aparece em vermelho na linha do cliente; "sem" é o texto do botão de filtro.
+const PENDENCIAS_CLIENTE = [
+  { id: 'honorario', sem: 'Sem honorário', rotulo: 'honorário', falta: cl => !(Number(cl.honorario) > 0) },
+  { id: 'cnae', sem: 'Sem atividade (CNAE)', rotulo: 'atividade (CNAE)', falta: cl => cliVazio(cl.cnae_codigo) },
+  { id: 'cnpj', sem: 'Sem CNPJ', rotulo: 'CNPJ', falta: cl => !String(cl.cnpj || '').replace(/\D/g, '') },
+  { id: 'tarefas', sem: 'Sem tarefas marcadas', rotulo: 'tarefas', falta: cl => clientesComTarefa !== null && !clientesComTarefa.has(cl.id) },
+  { id: 'inicio', sem: 'Sem data de início', rotulo: 'data de início', falta: cl => !cl.data_inicio },
+  { id: 'endereco', sem: 'Sem endereço', rotulo: 'endereço', falta: cl => cliVazio(cl.logradouro) || cliVazio(cl.municipio) },
+  { id: 'telefone', sem: 'Sem telefone', rotulo: 'telefone', falta: cl => cliVazio(cl.telefone) },
+  { id: 'email', sem: 'Sem e-mail', rotulo: 'e-mail', falta: cl => cliVazio(cl.email) },
+];
+
+// comPend=false: ignora os botões "Sem ..." (usado para contar quantos clientes têm cada falta)
+function clientePassaFiltros(cl, comPend = true) {
+  if (!clientePassaFiltroStatus(cl)) return false;
+  if (filtroClienteRegime && (filtroClienteRegime === '__sem' ? !cliVazio(cl.regime) : cl.regime !== filtroClienteRegime)) return false;
+  if (filtroClienteSegmento && (filtroClienteSegmento === '__sem' ? !cliVazio(cl.segmento) : cl.segmento !== filtroClienteSegmento)) return false;
+  const termo = filtroClienteBusca.trim().toLowerCase();
+  if (termo) {
+    const termoDigitos = termo.replace(/\D/g, '');
+    const alvo = `${cl.razao_social || ''} ${cl.nome_fantasia || ''}`.toLowerCase();
+    const cnpjDigitos = (cl.cnpj || '').replace(/\D/g, '');
+    if (!(alvo.includes(termo) || (termoDigitos && cnpjDigitos.includes(termoDigitos)))) return false;
+  }
+  if (comPend) {
+    for (const p of PENDENCIAS_CLIENTE) if (filtroClientePend.includes(p.id) && !p.falta(cl)) return false;
+  }
+  return true;
+}
 
 function clientePassaFiltroStatus(cl) {
   if (filtroClienteStatus === 'todos') return true;
@@ -446,19 +486,53 @@ function definirFiltroClienteStatus(f) {
 }
 
 function filtrarClientes() {
-  const termo = document.getElementById('busca-cliente').value.trim().toLowerCase();
-  const termoDigitos = termo.replace(/\D/g, '');
-  const filtrados = clientesTodos.filter(cl => {
-    const alvo = `${cl.razao_social||''} ${cl.nome_fantasia||''}`.toLowerCase();
-    const cnpjDigitos = (cl.cnpj||'').replace(/\D/g, '');
-    return (alvo.includes(termo) || (termoDigitos && cnpjDigitos.includes(termoDigitos))) && clientePassaFiltroStatus(cl);
-  });
+  const caixa = document.getElementById('busca-cliente');
+  if (caixa) filtroClienteBusca = caixa.value;
+  const filtrados = clientesTodos.filter(cl => clientePassaFiltros(cl));
   document.getElementById('tb-clientes').innerHTML = renderLinhasClientes(filtrados);
+  // botões "Sem ..." com a contagem de quem tem aquela falta (dentro do status/regime/segmento escolhidos)
+  const base = clientesTodos.filter(cl => clientePassaFiltros(cl, false));
+  document.getElementById('chips-pend-cliente').innerHTML = PENDENCIAS_CLIENTE.map(p => {
+    const ativo = filtroClientePend.includes(p.id);
+    const n = base.filter(p.falta).length;
+    return `<button class="btn btn-sm ${ativo ? 'btn-navy' : ''}" style="${!ativo && n === 0 ? 'opacity:.45' : ''}" onclick="alternarPendenciaCliente('${p.id}')">${p.sem} (${n})</button>`;
+  }).join('');
+  const filtrosAtivos = filtroClientePend.length || filtroClienteRegime || filtroClienteSegmento || filtroClienteBusca.trim();
+  document.getElementById('resumo-filtro-cliente').textContent = `Mostrando ${filtrados.length} de ${clientesTodos.filter(clientePassaFiltroStatus).length} clientes`;
+  document.getElementById('limpar-filtro-cliente').style.display = filtrosAtivos ? '' : 'none';
 }
 
-async function pagClientes() {
-  clientesTodos = await api('clientes?select=*&order=razao_social');
-  filtroClienteStatus = 'ativos';
+function alternarPendenciaCliente(id) {
+  const i = filtroClientePend.indexOf(id);
+  if (i >= 0) filtroClientePend.splice(i, 1); else filtroClientePend.push(id);
+  filtrarClientes();
+}
+
+function mudarFiltroClienteSelect() {
+  filtroClienteRegime = document.getElementById('filtro-cliente-regime').value;
+  filtroClienteSegmento = document.getElementById('filtro-cliente-segmento').value;
+  filtrarClientes();
+}
+
+function limparFiltrosCliente() {
+  filtroClientePend = []; filtroClienteRegime = ''; filtroClienteSegmento = ''; filtroClienteBusca = '';
+  document.getElementById('filtro-cliente-regime').value = '';
+  document.getElementById('filtro-cliente-segmento').value = '';
+  document.getElementById('busca-cliente').value = '';
+  filtrarClientes();
+}
+
+// manter=true (depois de salvar/excluir): volta para a mesma lista que ela estava vendo
+async function pagClientes(manter) {
+  const [lista, vinculos] = await Promise.all([api('clientes?select=*&order=razao_social'), api('cliente_obrigacoes?select=cliente_id')]);
+  clientesTodos = lista;
+  clientesComTarefa = Array.isArray(vinculos) ? new Set(vinculos.map(v => v.cliente_id)) : null;
+  if (!manter) { filtroClienteStatus = 'ativos'; filtroClientePend = []; filtroClienteRegime = ''; filtroClienteSegmento = ''; filtroClienteBusca = ''; }
+  const opcoes = (campo, semRotulo, atual) => {
+    const valores = [...new Set(clientesTodos.map(c => String(c[campo] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    return `<option value="">Todos</option>` + valores.map(v => `<option value="${attrSeguro(v)}" ${atual === v ? 'selected' : ''}>${escaparTexto(v)}</option>`).join('') + `<option value="__sem" ${atual === '__sem' ? 'selected' : ''}>${semRotulo}</option>`;
+  };
+  const btnAtivo = f => (filtroClienteStatus === f ? 'btn-navy' : '');
   const countAtivos = clientesTodos.filter(c => (c.status||'Ativo')==='Ativo').length;
   const countSuspensos = clientesTodos.filter(c => c.status==='Suspenso').length;
   const countCancelados = clientesTodos.filter(c => c.status==='Cancelado').length;
@@ -469,21 +543,38 @@ async function pagClientes() {
       <button class="btn btn-navy" onclick="abrirModalCliente()"><i class="ti ti-plus"></i> Novo cliente</button>
     </div>
     <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
-      <button class="btn btn-sm filtro-cliente-status-btn btn-navy" id="filtro-cliente-status-ativos" onclick="definirFiltroClienteStatus('ativos')">Ativos (${countAtivos})</button>
-      <button class="btn btn-sm filtro-cliente-status-btn" id="filtro-cliente-status-suspensos" onclick="definirFiltroClienteStatus('suspensos')">Suspensos (${countSuspensos})</button>
-      <button class="btn btn-sm filtro-cliente-status-btn" id="filtro-cliente-status-cancelados" onclick="definirFiltroClienteStatus('cancelados')">Cancelados (${countCancelados})</button>
-      <button class="btn btn-sm filtro-cliente-status-btn" id="filtro-cliente-status-todos" onclick="definirFiltroClienteStatus('todos')">Todos (${clientesTodos.length})</button>
+      <button class="btn btn-sm filtro-cliente-status-btn ${btnAtivo('ativos')}" id="filtro-cliente-status-ativos" onclick="definirFiltroClienteStatus('ativos')">Ativos (${countAtivos})</button>
+      <button class="btn btn-sm filtro-cliente-status-btn ${btnAtivo('suspensos')}" id="filtro-cliente-status-suspensos" onclick="definirFiltroClienteStatus('suspensos')">Suspensos (${countSuspensos})</button>
+      <button class="btn btn-sm filtro-cliente-status-btn ${btnAtivo('cancelados')}" id="filtro-cliente-status-cancelados" onclick="definirFiltroClienteStatus('cancelados')">Cancelados (${countCancelados})</button>
+      <button class="btn btn-sm filtro-cliente-status-btn ${btnAtivo('todos')}" id="filtro-cliente-status-todos" onclick="definirFiltroClienteStatus('todos')">Todos (${clientesTodos.length})</button>
     </div>
-    <div class="field" style="max-width:360px;margin-bottom:16px">
-      <div style="position:relative">
-        <i class="ti ti-search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:#9CA3AF"></i>
-        <input id="busca-cliente" placeholder="Buscar por nome ou CNPJ..." oninput="filtrarClientes()" style="height:38px;padding:0 10px 0 34px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px;width:100%">
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-body" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end">
+          <div class="field" style="flex:1;min-width:240px;max-width:360px;margin:0">
+            <label>Buscar</label>
+            <div style="position:relative">
+              <i class="ti ti-search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:#9CA3AF"></i>
+              <input id="busca-cliente" value="${attrSeguro(filtroClienteBusca)}" placeholder="Nome ou CNPJ..." oninput="filtrarClientes()" style="height:38px;padding:0 10px 0 34px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px;width:100%">
+            </div>
+          </div>
+          <div class="field" style="margin:0"><label>Regime</label><select id="filtro-cliente-regime" onchange="mudarFiltroClienteSelect()">${opcoes('regime', 'Sem regime', filtroClienteRegime)}</select></div>
+          <div class="field" style="margin:0"><label>Segmento</label><select id="filtro-cliente-segmento" onchange="mudarFiltroClienteSelect()">${opcoes('segmento', 'Sem segmento', filtroClienteSegmento)}</select></div>
+        </div>
+        <div>
+          <div style="font-size:12px;color:#6B7280;margin-bottom:6px">Cadastro incompleto — mostrar só quem está:</div>
+          <div id="chips-pend-cliente" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:12px;font-size:12px;color:#6B7280">
+          <span id="resumo-filtro-cliente"></span>
+          <a href="#" id="limpar-filtro-cliente" onclick="limparFiltrosCliente();return false" style="display:none">Limpar filtros</a>
+        </div>
       </div>
     </div>
     <div class="card">
       <table class="table">
         <thead><tr><th>Empresa</th><th>CNPJ</th><th>Regime</th><th>Segmento</th><th>Honorários</th><th>Status</th><th>Ações</th></tr></thead>
-        <tbody id="tb-clientes">${renderLinhasClientes(clientesTodos.filter(clientePassaFiltroStatus))}</tbody>
+        <tbody id="tb-clientes"></tbody>
       </table>
     </div>
     <!-- MODAL CLIENTE -->
@@ -579,6 +670,7 @@ async function pagClientes() {
         </div>
       </div>
     </div>`;
+  filtrarClientes();
   carregarObrigacoesModal();
 }
 
@@ -973,7 +1065,7 @@ async function salvarCliente() {
   }
   fecharModal('ov-cliente');
   toast(id ? 'Cliente atualizado!' : 'Cliente cadastrado!', 'success');
-  pagClientes();
+  pagClientes(true);
 }
 
 async function excluirCliente(id, nome) {
@@ -985,7 +1077,7 @@ async function excluirCliente(id, nome) {
   }
   await api(`cliente_obrigacoes?cliente_id=eq.${id}`, 'DELETE');
   toast('Cliente excluído!', 'success');
-  pagClientes();
+  pagClientes(true);
 }
 
 // Vínculos que valem nas tarefas: só os de clientes Ativos. Cancelado/Suspenso/excluído só continua aparecendo
@@ -1183,6 +1275,7 @@ function renderCardsObrigacoesDemandas(lista) {
           <span class="badge badge-success">${s.feitos} feita(s)</span>
           <span class="badge badge-warning">${s.total - s.feitos} pendente(s)</span>
           <div style="display:flex;gap:6px" onclick="event.stopPropagation()">
+            ${ob.processo_id ? `<button class="btn btn-sm" style="border-color:var(--gold);color:var(--navy);font-weight:600" onclick="abrirComoFazer('${ob.processo_id}')"><i class="ti ti-help-circle"></i> Como fazer?</button>` : ''}
             <button class="btn btn-sm" onclick="editarObrig('${ob.id}')"><i class="ti ti-edit"></i></button>
             <button class="btn btn-sm btn-danger" onclick="excluirObrig('${ob.id}','${ob.nome}')"><i class="ti ti-trash"></i></button>
           </div>
@@ -1340,6 +1433,11 @@ function modalObrigHTML() {
           <div class="field"><label>Periodicidade</label><select id="ob-period"><option>Mensal</option><option>Anual</option></select></div>
           <div class="field"><label>Regime</label><select id="ob-regime"><option>Todos</option><option>MEI</option><option>Simples Nacional</option><option>LP / LR</option></select></div>
         </div>
+        <div class="field" id="ob-processo-campo" style="display:none;margin-bottom:12px">
+          <label>Como fazer? (passo a passo em Processos)</label>
+          <select id="ob-processo"></select>
+          <div style="font-size:11px;color:#9CA3AF;margin-top:2px">Escolha um processo já criado em Processos. Aparece o botão "Como fazer?" ao lado da tarefa.</div>
+        </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-primary);margin-bottom:16px;cursor:pointer">
           <input type="checkbox" id="ob-precisa-nf"> Essa tarefa precisa registrar Nº da Nota Fiscal e valor (ex: Emissão de NFS-e)
         </label>
@@ -1424,6 +1522,7 @@ async function verDemanda(obId, obNome) {
         <div style="font-weight:600;color:var(--navy);font-size:15px">${obNome} — ${meses[mesSel]} ${anoSel}</div>
         <div style="display:flex;align-items:center;gap:14px">
           <div style="font-size:13px;color:#9CA3AF">${feitos}/${total} concluídos · ${pct}%</div>
+          ${obDados?.processo_id ? `<button class="btn btn-sm no-print" style="border-color:var(--gold);color:var(--navy);font-weight:600" onclick="abrirComoFazer('${obDados.processo_id}')"><i class="ti ti-help-circle"></i> Como fazer?</button>` : ''}
           <button class="btn btn-sm no-print" onclick="abrirEtapasObrig('${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-list-check"></i> Etapas</button>
           <button class="btn btn-sm no-print" onclick="abrirLembreteObrig('${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-brand-whatsapp"></i> Lembrete WhatsApp</button>
           <button class="btn btn-sm btn-navy no-print" onclick="abrirGerenciarEmpresasObrig('${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-building"></i> Gerenciar empresas</button>
@@ -5192,6 +5291,75 @@ async function verProcesso(processoId) {
     </div>`;
 }
 
+// "COMO FAZER?": painel ao lado da tela, só para ler o passo a passo de um processo (não edita nada)
+function fecharComoFazer() {
+  window._comoFazerId = null;
+  const p = document.getElementById('painel-como-fazer');
+  if (p) p.style.display = 'none';
+}
+
+async function irParaProcesso(processoId) {
+  fecharComoFazer();
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  const ni = document.querySelector('.nav-item[onclick*="processos"]'); if (ni) ni.classList.add('active');
+  document.getElementById('page-title').textContent = titulos.processos;
+  await verProcesso(processoId);
+}
+
+async function abrirComoFazer(processoId) {
+  window._comoFazerId = processoId;
+  let painel = document.getElementById('painel-como-fazer');
+  if (!painel) {
+    painel = document.createElement('div');
+    painel.id = 'painel-como-fazer';
+    painel.className = 'no-print';
+    painel.style.cssText = 'position:fixed;top:0;right:0;bottom:0;width:min(460px,94vw);background:#fff;box-shadow:-6px 0 24px rgba(0,0,0,.18);z-index:900;display:flex;flex-direction:column';
+    document.body.appendChild(painel);
+  }
+  painel.style.display = 'flex';
+  const topo = (titulo, sub, botaoCompleto) => `
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:16px 18px;border-bottom:1px solid var(--border);background:#F9FAFB">
+      <div><div style="font-size:11px;color:var(--gold);font-weight:600;letter-spacing:.04em">COMO FAZER</div>
+        <div style="font-weight:600;color:var(--navy);font-size:16px;margin-top:2px">${titulo}</div>
+        ${sub ? `<div style="font-size:12px;color:#9CA3AF">${sub}</div>` : ''}</div>
+      <div style="display:flex;gap:6px;flex-shrink:0">${botaoCompleto || ''}<button class="btn btn-sm" onclick="fecharComoFazer()"><i class="ti ti-x"></i> Fechar</button></div>
+    </div>`;
+  painel.innerHTML = topo('Carregando...', '') + '<div style="padding:30px;text-align:center;color:#9CA3AF"><i class="ti ti-loader"></i></div>';
+  const lista = await api(`processos?id=eq.${processoId}`);
+  const processo = Array.isArray(lista) ? lista[0] : null;
+  if (window._comoFazerId !== processoId) return;
+  if (!processo) {
+    painel.innerHTML = topo('Processo não encontrado', '') + '<div style="padding:24px;font-size:13px;color:#6B7280">Esse passo a passo foi excluído ou não pôde ser lido. Abra a tarefa (ícone de lápis) e escolha outro processo, ou deixe "nenhum".</div>';
+    return;
+  }
+  const passos = await api(`processo_passos?processo_id=eq.${processoId}&order=ordem`);
+  const passoIds = Array.isArray(passos) ? passos.map(p => p.id).join(',') : '';
+  const imagens = passoIds ? await api(`processo_passo_imagens?passo_id=in.(${passoIds})&order=ordem`) : [];
+  const imagensPorPasso = {};
+  for (const img of (Array.isArray(imagens) ? imagens : [])) {
+    try {
+      const r = await storageFetch(`/object/sign/processos/${img.storage_path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 3600 }) });
+      const data = await r.json();
+      if (data.signedURL) (imagensPorPasso[img.passo_id] = imagensPorPasso[img.passo_id] || []).push(SB_URL + '/storage/v1' + data.signedURL);
+    } catch (e) {}
+  }
+  if (window._comoFazerId !== processoId) return;
+  const dep = DEPARTAMENTOS_PROCESSO[processo.departamento];
+  const lstPassos = Array.isArray(passos) ? passos : [];
+  painel.innerHTML = topo(escaparTexto(processo.nome), dep ? dep.label : '', `<button class="btn btn-sm" onclick="irParaProcesso('${processo.id}')" title="Abrir o processo completo para editar"><i class="ti ti-external-link"></i> Abrir completo</button>`) + `
+    <div style="flex:1;overflow-y:auto;padding:6px 18px 24px">
+      ${lstPassos.length === 0 ? '<div style="padding:24px 0;font-size:13px;color:#6B7280">Esse processo ainda não tem passos. Clique em "Abrir completo" para preencher.</div>' :
+      lstPassos.map((passo, i) => `
+        <div style="display:flex;gap:12px;padding:14px 0;border-bottom:1px solid var(--border)">
+          <div style="width:28px;height:28px;border-radius:50%;background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:13px;flex-shrink:0">${i + 1}</div>
+          <div style="flex:1;min-width:0">
+            <div style="white-space:pre-wrap;font-size:13.5px;line-height:1.55;overflow-wrap:anywhere">${escaparTexto(passo.texto || '')}</div>
+            ${(imagensPorPasso[passo.id] || []).map(u => `<img src="${u}" onclick="window.open(this.src,'_blank')" title="Clique para ver em tamanho grande" style="max-width:100%;margin-top:8px;border-radius:8px;border:1px solid var(--border);display:block;cursor:zoom-in">`).join('')}
+          </div>
+        </div>`).join('')}
+    </div>`;
+}
+
 let _visualizarState = null;
 
 function abrirVisualizarImagem(passoId, processoId, indice) {
@@ -5721,6 +5889,27 @@ async function verificarStatusDrive() {
   }
 }
 
+// "Como fazer?": liga a tarefa (obrigacoes.processo_id) a um processo do módulo Processos.
+// Se a coluna ainda não existe no banco (SQL não rodado), o campo fica escondido e nada muda.
+window._obrigTemProcesso = false;
+async function prepararCampoProcessoObrig(atual) {
+  const campo = document.getElementById('ob-processo-campo');
+  window._obrigTemProcesso = false;
+  if (!campo) return;
+  campo.style.display = 'none';
+  const teste = await api('obrigacoes?select=processo_id&limit=1');
+  const procs = await api('processos?select=id,nome,departamento&order=nome');
+  if (!Array.isArray(teste) || !Array.isArray(procs)) return;
+  window._obrigTemProcesso = true;
+  const sel = document.getElementById('ob-processo');
+  sel.innerHTML = '<option value="">— nenhum —</option>' + Object.entries(DEPARTAMENTOS_PROCESSO).map(([k, d]) => {
+    const lista = procs.filter(p => p.departamento === k);
+    return lista.length ? `<optgroup label="${d.label}">${lista.map(p => `<option value="${p.id}">${escaparTexto(p.nome)}</option>`).join('')}</optgroup>` : '';
+  }).join('');
+  sel.value = atual || '';
+  campo.style.display = '';
+}
+
 function abrirModalObrig() {
   document.getElementById('ob-id').value = '';
   document.getElementById('modal-obrig-titulo').textContent = 'Nova obrigação';
@@ -5729,6 +5918,7 @@ function abrirModalObrig() {
   document.getElementById('ob-regime').value = 'Todos';
   document.getElementById('ob-precisa-nf').checked = false;
   document.getElementById('ov-obrig').classList.add('show');
+  prepararCampoProcessoObrig('');
 }
 
 async function editarObrig(id) {
@@ -5743,6 +5933,7 @@ async function editarObrig(id) {
   document.getElementById('ob-regime').value = ob.regime||'Todos';
   document.getElementById('ob-precisa-nf').checked = !!ob.precisa_nf;
   document.getElementById('ov-obrig').classList.add('show');
+  await prepararCampoProcessoObrig(ob.processo_id || '');
 }
 
 async function salvarObrig() {
@@ -5750,6 +5941,7 @@ async function salvarObrig() {
   const nome = document.getElementById('ob-nome').value.trim();
   if (!nome) { toast('Digite o nome da obrigação!','error'); return; }
   const dados = { nome, prazo: document.getElementById('ob-prazo').value, periodicidade: document.getElementById('ob-period').value, regime: document.getElementById('ob-regime').value, precisa_nf: document.getElementById('ob-precisa-nf').checked };
+  if (window._obrigTemProcesso) dados.processo_id = document.getElementById('ob-processo').value || null;
   if (id) { await api(`obrigacoes?id=eq.${id}`, 'PATCH', dados); } else { await api('obrigacoes','POST',dados); }
   fecharModal('ov-obrig');
   toast(id ? 'Obrigação atualizada!' : 'Obrigação cadastrada!','success');
@@ -5824,7 +6016,7 @@ async function baixarBackupCompleto() {
   btn.disabled = true;
   try {
     btn.innerHTML = '<i class="ti ti-loader"></i> Buscando dados...';
-    const tabelas = ['clientes','obrigacoes','cliente_obrigacoes','demandas','categorias','grupos_despesa','despesas','honorarios_pagamentos','despesas_pagamentos','documentos','certificados'];
+    const tabelas = ['clientes','obrigacoes','cliente_obrigacoes','demandas','categorias','grupos_despesa','despesas','honorarios_pagamentos','despesas_pagamentos','documentos','certificados','links_envio_print','envios_print'];
     const backup = { gerado_em: new Date().toISOString() };
     for (const t of tabelas) { backup[t] = await api(`${t}?select=*`); }
 
@@ -6125,6 +6317,206 @@ async function enviarParabens(i) {
   const { numero, mensagem } = window._aniversariantesMsgs[i];
   const texto = encodeURIComponent(mensagem);
   window.open(`whatsapp://send?phone=${numero}&text=${texto}`, '_blank');
+}
+
+// ---- PRINTS DE COMISSÃO: link para o representante enviar o print do valor da nota ----
+// A página pública é o envio.html (?t=<código>). Ela só ENVIA: o print vai para a pasta "prints-comissao"
+// e a linha para envios_print. Banco: adicionar_link_print_comissao.sql.
+const SITE_PUBLICO = 'https://estrategia-contabil-phi.vercel.app';
+const MSG_LINK_PRINT_PADRAO = 'Olá! Favor anexar nesse link o print para emitir a nota fiscal do valor da comissão:\n{link}\n\nAtenciosamente, Equipe Estratégia Contábil';
+let filtroPrints = 'todos';
+
+function linkEnvioPrint(token) {
+  const base = /^https?:$/.test(location.protocol) && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? location.origin : SITE_PUBLICO;
+  return `${base}/envio.html?t=${token}`;
+}
+function novoTokenEnvio() {
+  const b = crypto.getRandomValues(new Uint8Array(24));
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function valorNF(v) { return (Number(v) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+async function pagPrints() {
+  const c = document.getElementById('content');
+  const [obrigs, links, envios, clientes] = await Promise.all([
+    api('obrigacoes?nome=ilike.*EMISS*NOTA*&select=id'),
+    api('links_envio_print?select=cliente_id,token,criado_em'),
+    api(`envios_print?mes=eq.${mesSel}&ano=eq.${anoSel}&order=created_at`),
+    api('clientes?select=id,razao_social,telefone,status&order=razao_social')
+  ]);
+  if (!Array.isArray(links) || !Array.isArray(envios)) {
+    c.innerHTML = `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-database-off"></i>Falta preparar o banco para esta tela.<br><br>Rode no Supabase (SQL Editor) o arquivo <strong>adicionar_link_print_comissao.sql</strong> e depois volte aqui.</div></div></div>`;
+    return;
+  }
+  const idsObrig = (Array.isArray(obrigs) ? obrigs : []).map(o => o.id);
+  const vinculos = idsObrig.length ? await api(`cliente_obrigacoes?obrigacao_id=in.(${idsObrig.join(',')})&select=cliente_id`) : [];
+  const naTarefa = new Set((Array.isArray(vinculos) ? vinculos : []).map(v => v.cliente_id));
+  const linkPor = Object.fromEntries(links.map(l => [l.cliente_id, l]));
+  const enviosPor = {};
+  envios.forEach(e => (enviosPor[e.cliente_id] = enviosPor[e.cliente_id] || []).push(e));
+  const lista = (Array.isArray(clientes) ? clientes : [])
+    .filter(cl => linkPor[cl.id] || enviosPor[cl.id] || (naTarefa.has(cl.id) && (cl.status || 'Ativo') === 'Ativo'));
+  window._prints = { lista, linkPor, enviosPor };
+
+  c.innerHTML = `
+    <div class="page-header">
+      <div class="page-header-title">Prints de Comissão — ${meses[mesSel]} ${anoSel}</div>
+      <div style="display:flex;gap:8px">
+        <select onchange="mesSel=parseInt(this.value);pagPrints()" style="height:36px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
+          ${meses.map((m,i)=>`<option value="${i}" ${i===mesSel?'selected':''}>${m}</option>`).join('')}
+        </select>
+        <input type="number" value="${anoSel}" onchange="anoSel=parseInt(this.value);pagPrints()" style="height:36px;width:80px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
+      </div>
+    </div>
+    <div class="grid-4" id="prints-metricas"></div>
+    <div class="card">
+      <div class="card-header"><div class="card-title">Mensagem que vai junto com o link (WhatsApp)</div></div>
+      <div class="card-body">
+        <div style="font-size:13px;color:#4B5563;margin-bottom:8px">Cada cliente tem um link só dele. Quando ele envia o print, os valores aparecem aqui sozinhos, já no cliente certo. Use <strong>{link}</strong> onde o link deve entrar.</div>
+        <div class="field" style="margin:0"><textarea id="msg-link-print" onchange="localStorage.setItem('msg_link_print', this.value)">${escaparTexto(localStorage.getItem('msg_link_print') || MSG_LINK_PRINT_PADRAO)}</textarea></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header" style="gap:10px;flex-wrap:wrap">
+        <div style="display:flex;gap:6px;flex-wrap:wrap" id="prints-filtros"></div>
+        <input id="prints-busca" placeholder="Buscar cliente..." oninput="renderPrints()" style="height:34px;padding:0 10px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px;width:220px">
+      </div>
+      <div id="prints-tabela"></div>
+    </div>`;
+  renderPrints();
+}
+
+function renderPrints() {
+  const { lista, linkPor, enviosPor } = window._prints;
+  const comLink = lista.filter(cl => linkPor[cl.id]);
+  const enviaram = lista.filter(cl => enviosPor[cl.id]);
+  const faltam = comLink.filter(cl => !enviosPor[cl.id]);
+  const semLink = lista.filter(cl => !linkPor[cl.id]);
+  const emitidas = enviaram.filter(cl => enviosPor[cl.id].every(e => e.status === 'emitida'));
+  document.getElementById('prints-metricas').innerHTML = `
+    <div class="metric"><div class="metric-label">Com link</div><div class="metric-value">${comLink.length}</div><div class="metric-sub">de ${lista.length} clientes da lista</div></div>
+    <div class="metric"><div class="metric-label">Enviaram em ${meses[mesSel]}</div><div class="metric-value">${enviaram.length}</div></div>
+    <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Faltam enviar</div><div class="metric-value">${faltam.length}</div><div class="metric-sub">têm link e não mandaram</div></div>
+    <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Notas já emitidas</div><div class="metric-value">${emitidas.length}</div><div class="metric-sub">de ${enviaram.length} que enviaram</div></div>`;
+  const filtros = [['todos', 'Todos', lista.length], ['enviaram', 'Enviaram', enviaram.length], ['faltam', 'Faltam enviar', faltam.length], ['pendentes', 'Falta emitir a nota', enviaram.length - emitidas.length], ['semlink', 'Sem link', semLink.length]];
+  document.getElementById('prints-filtros').innerHTML = filtros.map(([id, rot, n]) =>
+    `<button class="btn btn-sm ${filtroPrints === id ? 'btn-navy' : ''}" onclick="filtroPrints='${id}';renderPrints()">${rot} (${n})</button>`).join('');
+  const busca = (document.getElementById('prints-busca')?.value || '').trim().toLowerCase();
+  const linhas = lista.filter(cl => {
+    if (busca && !(cl.razao_social || '').toLowerCase().includes(busca)) return false;
+    const env = enviosPor[cl.id];
+    if (filtroPrints === 'enviaram') return !!env;
+    if (filtroPrints === 'faltam') return linkPor[cl.id] && !env;
+    if (filtroPrints === 'pendentes') return env && env.some(e => e.status !== 'emitida');
+    if (filtroPrints === 'semlink') return !linkPor[cl.id];
+    return true;
+  });
+  if (!linhas.length) { document.getElementById('prints-tabela').innerHTML = '<div class="empty-state"><i class="ti ti-mood-empty"></i>Nenhum cliente neste filtro.</div>'; return; }
+  document.getElementById('prints-tabela').innerHTML = `<table class="table">
+    <thead><tr><th style="width:28%">Cliente</th><th style="width:24%">Link</th><th>Print de ${meses[mesSel]}</th></tr></thead>
+    <tbody>${linhas.map(cl => {
+      const link = linkPor[cl.id];
+      const env = enviosPor[cl.id] || [];
+      const colLink = link
+        ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
+             <button class="btn btn-sm" onclick="copiarLinkPrint('${cl.id}')" title="Copiar o link"><i class="ti ti-copy"></i> Copiar</button>
+             <button class="btn btn-sm btn-success" onclick="whatsLinkPrint('${cl.id}')" title="Abrir o WhatsApp com a mensagem e o link"><i class="ti ti-brand-whatsapp"></i> Enviar</button>
+             <button class="btn btn-sm" onclick="gerarLinkPrint('${cl.id}', true)" title="Gerar um link novo (o antigo para de funcionar)"><i class="ti ti-refresh"></i></button>
+           </div>`
+        : `<button class="btn btn-sm btn-navy" onclick="gerarLinkPrint('${cl.id}', false)"><i class="ti ti-link-plus"></i> Criar link</button>`;
+      const colEnvio = env.length ? env.map(e => `
+        <div style="padding:6px 0;${env.length > 1 ? 'border-bottom:1px dashed var(--border);' : ''}">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <strong style="font-size:14px">R$ ${valorNF(e.total)}</strong>
+            <span style="font-size:12px;color:#6B7280">comissão ${valorNF(e.comissao)} + prêmio ${valorNF(e.premio)}</span>
+            ${e.status === 'emitida' ? '<span class="badge badge-success">Nota emitida</span>' : '<span class="badge badge-warning">Falta emitir</span>'}
+            <span class="badge ${e.lido_automatico ? 'badge-info' : 'badge-navy'}" title="${e.lido_automatico ? 'O sistema leu os valores do print e o cliente confirmou' : 'O cliente digitou os valores'}">${e.lido_automatico ? 'lido do print' : 'digitado'}</span>
+          </div>
+          <div style="font-size:11px;color:#9CA3AF;margin-top:2px">enviado em ${new Date(e.created_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</div>
+          ${e.observacao ? `<div style="font-size:12px;color:#92400E;background:#FEF3C7;border-radius:6px;padding:4px 8px;margin-top:4px"><i class="ti ti-message"></i> ${escaparTexto(e.observacao)}</div>` : ''}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+            <button class="btn btn-sm" onclick="verPrint('${e.id}')"><i class="ti ti-eye"></i> Ver print</button>
+            <button class="btn btn-sm" onclick="copiarDescricaoPrint('${e.id}')" title="Copia as 3 linhas para colar na descrição do serviço"><i class="ti ti-clipboard-text"></i> Copiar descrição</button>
+            ${e.status === 'emitida'
+              ? `<button class="btn btn-sm" onclick="marcarPrintEmitida('${e.id}', false)"><i class="ti ti-arrow-back-up"></i> Desfazer</button>`
+              : `<button class="btn btn-sm btn-navy" onclick="marcarPrintEmitida('${e.id}', true)"><i class="ti ti-check"></i> Nota emitida</button>`}
+            <button class="btn btn-sm btn-danger" onclick="excluirPrint('${e.id}')" title="Apagar este envio"><i class="ti ti-trash"></i></button>
+          </div>
+        </div>`).join('')
+        : `<span style="font-size:12px;color:#9CA3AF">${link ? 'Ainda não enviou' : '—'}</span>`;
+      return `<tr><td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>${cl.telefone ? '' : '<div style="font-size:11px;color:var(--danger)">sem telefone no cadastro</div>'}</td><td>${colLink}</td><td>${colEnvio}</td></tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+function acharEnvioPrint(id) {
+  for (const lista of Object.values(window._prints.enviosPor)) { const e = lista.find(x => x.id === id); if (e) return e; }
+  return null;
+}
+
+async function gerarLinkPrint(clienteId, renovar) {
+  if (renovar && !confirm('Gerar um link NOVO para este cliente?\n\nO link antigo para de funcionar na hora. Use isso se o link foi parar com outra pessoa.')) return;
+  const token = novoTokenEnvio();
+  const res = window._prints.linkPor[clienteId]
+    ? await api(`links_envio_print?cliente_id=eq.${clienteId}`, 'PATCH', { token, criado_em: new Date().toISOString() })
+    : await api('links_envio_print', 'POST', { cliente_id: clienteId, token });
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui criar o link.', 'error'); return; }
+  window._prints.linkPor[clienteId] = res[0];
+  renderPrints();
+  copiarLinkPrint(clienteId);
+}
+
+function copiarLinkPrint(clienteId) {
+  const l = window._prints.linkPor[clienteId];
+  if (!l) return;
+  navigator.clipboard.writeText(linkEnvioPrint(l.token)).then(() => toast('Link copiado!', 'success')).catch(() => toast('Não foi possível copiar.', 'error'));
+}
+
+function whatsLinkPrint(clienteId) {
+  const l = window._prints.linkPor[clienteId];
+  const cl = window._prints.lista.find(x => x.id === clienteId);
+  if (!l || !cl) return;
+  const modelo = document.getElementById('msg-link-print')?.value || MSG_LINK_PRINT_PADRAO;
+  const msg = (modelo.includes('{link}') ? modelo : modelo + '\n{link}').replace(/\{link\}/g, linkEnvioPrint(l.token));
+  const tel = (cl.telefone || '').replace(/\D/g, '');
+  if (!tel) {
+    navigator.clipboard.writeText(msg).then(() => toast('Cliente sem telefone: copiei a mensagem com o link para você colar.', 'success')).catch(() => toast('Cliente sem telefone no cadastro.', 'error'));
+    return;
+  }
+  window.open(`whatsapp://send?phone=${tel.startsWith('55') ? tel : '55' + tel}&text=${encodeURIComponent(msg)}`, '_blank');
+}
+
+async function verPrint(id) {
+  const e = acharEnvioPrint(id);
+  if (!e?.storage_path) return;
+  const r = await storageFetch(`/object/sign/prints-comissao/${e.storage_path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 3600 }) });
+  const data = await r.json().catch(() => ({}));
+  if (data.signedURL) window.open(SB_URL + '/storage/v1' + data.signedURL, '_blank');
+  else toast('Não consegui abrir o print.', 'error');
+}
+
+function copiarDescricaoPrint(id) {
+  const e = acharEnvioPrint(id);
+  if (!e) return;
+  const texto = `VALOR DA COMISSÃO: ${valorNF(e.comissao)}\nVALOR DO PREMIO: ${valorNF(e.premio)}\nVALOR TOTAL DA NF: ${valorNF(e.total)}`;
+  navigator.clipboard.writeText(texto).then(() => toast(`Descrição copiada — valor da nota: R$ ${valorNF(e.total)}`, 'success')).catch(() => toast('Não foi possível copiar.', 'error'));
+}
+
+async function marcarPrintEmitida(id, emitida) {
+  const res = await api(`envios_print?id=eq.${id}`, 'PATCH', { status: emitida ? 'emitida' : 'recebido' });
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar.', 'error'); return; }
+  Object.assign(acharEnvioPrint(id), res[0]);
+  renderPrints();
+}
+
+async function excluirPrint(id) {
+  const e = acharEnvioPrint(id);
+  if (!e || !confirm(`Apagar este envio (R$ ${valorNF(e.total)}) e o print?\n\nNão dá para desfazer. O cliente pode mandar de novo pelo mesmo link.`)) return;
+  if (e.storage_path) await storageFetch('/object/prints-comissao', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: [e.storage_path] }) });
+  await api(`envios_print?id=eq.${id}`, 'DELETE');
+  const lista = window._prints.enviosPor[e.cliente_id].filter(x => x.id !== id);
+  if (lista.length) window._prints.enviosPor[e.cliente_id] = lista; else delete window._prints.enviosPor[e.cliente_id];
+  toast('Envio apagado.', 'success');
+  renderPrints();
 }
 
 function fecharModal(id) { document.getElementById(id).classList.remove('show'); }

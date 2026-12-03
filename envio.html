@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Envio do print da comissão — Estratégia Contábil</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root { --navy: #1B2A4A; --gold: #B8922A; --border: #E5E7EB; --muted: #6B7280; --danger: #dc2626; --success: #16a34a; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--navy); min-height: 100vh; padding: 20px 14px; color: #111827; }
+    .box { background: #fff; border-radius: 16px; max-width: 460px; margin: 0 auto; padding: 26px 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); }
+    .logo { display: block; width: 150px; margin: 0 auto 18px; }
+    h1 { font-size: 19px; color: var(--navy); margin-bottom: 6px; text-align: center; }
+    .sub { font-size: 14px; color: var(--muted); text-align: center; margin-bottom: 20px; line-height: 1.45; }
+    .escolher { display: flex; flex-direction: column; align-items: center; gap: 6px; border: 2px dashed #C7CEDB; border-radius: 12px; padding: 22px 12px; cursor: pointer; text-align: center; color: var(--navy); font-weight: 600; font-size: 15px; background: #F8F9FB; }
+    .escolher small { font-weight: 400; color: var(--muted); font-size: 12.5px; }
+    .escolher input { display: none; }
+    .previa { margin-top: 14px; text-align: center; }
+    .previa img { max-width: 100%; max-height: 260px; border-radius: 8px; border: 1px solid var(--border); }
+    .previa .arq { font-size: 13px; color: var(--muted); margin-top: 6px; word-break: break-all; }
+    .status { margin-top: 14px; font-size: 13.5px; padding: 10px 12px; border-radius: 8px; line-height: 1.4; }
+    .status.info { background: #EEF2FF; color: #3730A3; }
+    .status.ok { background: #DCFCE7; color: #166534; }
+    .status.aviso { background: #FEF3C7; color: #92400E; }
+    .status.erro { background: #FEE2E2; color: #991B1B; }
+    .campos { margin-top: 16px; display: none; }
+    .campo { margin-bottom: 12px; }
+    .campo label { display: block; font-size: 13px; color: #374151; font-weight: 600; margin-bottom: 4px; }
+    .campo input, .campo textarea { width: 100%; height: 46px; padding: 0 12px; border: 1.5px solid var(--border); border-radius: 8px; font-size: 17px; font-family: inherit; }
+    .campo textarea { height: 70px; padding: 10px 12px; font-size: 15px; resize: vertical; }
+    .campo input:focus, .campo textarea:focus { outline: none; border-color: var(--navy); }
+    .campo .rs { position: relative; }
+    .campo .rs span { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 15px; }
+    .campo .rs input { padding-left: 40px; }
+    .confirma { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: #374151; margin: 6px 0 14px; line-height: 1.4; cursor: pointer; }
+    .confirma input { width: 20px; height: 20px; margin-top: 1px; flex-shrink: 0; }
+    .btn { width: 100%; height: 50px; border: none; border-radius: 10px; background: var(--navy); color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn.sec { background: #fff; color: var(--navy); border: 1.5px solid var(--navy); margin-top: 10px; }
+    .resumo { background: #F8F9FB; border-radius: 10px; padding: 14px; font-size: 15px; line-height: 1.8; margin: 14px 0; }
+    .resumo b { color: var(--navy); }
+    .rodape { text-align: center; font-size: 12px; color: rgba(255,255,255,0.55); margin-top: 16px; }
+    .oculto { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <img src="logo.png" alt="Estratégia Contábil" class="logo">
+
+    <div id="tela-carregando"><p class="sub">Carregando…</p></div>
+
+    <div id="tela-invalido" class="oculto">
+      <h1>Link inválido</h1>
+      <p class="sub">Este link não está mais ativo. Fale com o escritório pelo WhatsApp para receber o link novo.</p>
+    </div>
+
+    <div id="tela-envio" class="oculto">
+      <h1 id="ola">Olá!</h1>
+      <p class="sub">Envie aqui o <b>print do e-mail</b> com o valor da comissão para emitirmos a sua nota fiscal.</p>
+
+      <label class="escolher" id="area-escolher">
+        <span>📎 Toque para escolher o print</span>
+        <small>Foto ou print da tela (imagem ou PDF)</small>
+        <input type="file" id="arquivo" accept="image/*,application/pdf">
+      </label>
+      <div class="previa" id="previa"></div>
+      <div id="status"></div>
+
+      <div class="campos" id="campos">
+        <div class="campo"><label for="v-comissao">Valor da comissão</label><div class="rs"><span>R$</span><input id="v-comissao" inputmode="decimal" autocomplete="off" placeholder="0,00"></div></div>
+        <div class="campo"><label for="v-premio">Valor do prêmio</label><div class="rs"><span>R$</span><input id="v-premio" inputmode="decimal" autocomplete="off" placeholder="0,00"></div></div>
+        <div class="campo"><label for="v-total">Valor total da nota</label><div class="rs"><span>R$</span><input id="v-total" inputmode="decimal" autocomplete="off" placeholder="0,00"></div></div>
+        <div id="aviso-soma"></div>
+        <div class="campo"><label for="v-obs">Observação <small style="font-weight:400;color:var(--muted)">(opcional)</small></label><textarea id="v-obs" maxlength="500" placeholder="Ex.: nota para outra empresa, mais de uma nota..."></textarea></div>
+        <label class="confirma"><input type="checkbox" id="confirmo"> Conferi: os valores acima são os mesmos do print.</label>
+        <button class="btn" id="btn-enviar" disabled>Enviar para o escritório</button>
+      </div>
+    </div>
+
+    <div id="tela-ok" class="oculto">
+      <h1>✅ Recebido!</h1>
+      <p class="sub">Obrigado! O escritório já recebeu o seu print e vai emitir a nota fiscal.</p>
+      <div class="resumo" id="resumo-ok"></div>
+      <button class="btn sec" onclick="location.reload()">Enviar outro print</button>
+    </div>
+  </div>
+  <div class="rodape">Estratégia Contábil · envio seguro</div>
+
+<script>
+const SB_URL = 'https://kkfejhkxxgcyfdqjlysg.supabase.co';
+const SB_KEY = 'sb_publishable_KyMX7Ju85qr8Cq8IGpVfcg_Zl_isWEP';
+const BUCKET = 'prints-comissao';
+const MESES = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+// Leitor de imagem (o mesmo do sistema), baixado só quando o cliente escolhe o arquivo. Versão fixa + conferência de integridade.
+const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+const TESSERACT_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';
+const TESSERACT_LANG = 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/por/4.0.0_best_int';
+const PDFJS_URL = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
+const PDFJS_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+
+const params = new URLSearchParams(location.search);
+const TOKEN = (params.get('t') || '').trim();
+const DEMO = params.get('demo') === '1';   // só para teste da tela: não envia nada
+let arquivoAtual = null, textoLido = '', lidoAuto = false;
+
+const $ = id => document.getElementById(id);
+function mostrar(tela) { ['tela-carregando','tela-invalido','tela-envio','tela-ok'].forEach(t => $(t).classList.toggle('oculto', t !== tela)); }
+function status(msg, tipo) { $('status').innerHTML = msg ? `<div class="status ${tipo}">${msg}</div>` : ''; }
+function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+
+// "3.307,76" / "3307,76" / "3307.76" → 3307.76
+function paraNumero(s) {
+  if (s == null) return null;
+  let t = String(s).replace(/[R$\s]/g, '');
+  if (!t) return null;
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+  const n = Number(t);
+  return isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+function paraTexto(n) { return n == null ? '' : n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+// Lê comissão, prêmio e total do texto do print.
+function lerValores(texto) {
+  const t = texto.replace(/\s+/g, ' ');
+  const DIN = '(?:R\\s?\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})*,\\d{2}|\\d+,\\d{2})';
+  const achar = rotulo => { const m = t.match(new RegExp(rotulo + '[^\\d]{0,40}?' + DIN, 'i')); return m ? paraNumero(m[1]) : null; };
+  let comissao = achar('comiss\\S{0,4}');
+  let premio = achar('pr\\S{0,2}mio');
+  let total = achar('total');
+  if (total == null && comissao != null && premio != null) total = Math.round((comissao + premio) * 100) / 100;
+  if (premio == null && comissao != null && total != null && total >= comissao) premio = Math.round((total - comissao) * 100) / 100;
+  return { comissao, premio, total };
+}
+
+function carregarScript(src, integridade) {
+  return new Promise((ok, falha) => {
+    const s = document.createElement('script');
+    s.src = src; s.crossOrigin = 'anonymous';
+    if (integridade) s.integrity = integridade;
+    s.onload = ok; s.onerror = () => falha(new Error('sem internet'));
+    document.head.appendChild(s);
+  });
+}
+
+// Imagem → canvas de fundo branco, ampliada se for pequena (o leitor erra menos).
+function imagemParaCanvas(file) {
+  return new Promise((ok, falha) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const escala = Math.min(3, Math.max(1, 1600 / img.naturalWidth));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * escala); c.height = Math.round(img.naturalHeight * escala);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); ok(c);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); falha(new Error('imagem não abriu')); };
+    img.src = url;
+  });
+}
+
+async function ocr(canvas) {
+  if (typeof Tesseract === 'undefined') await carregarScript(TESSERACT_URL, TESSERACT_SRI);
+  const worker = await Tesseract.createWorker('por', 1, { langPath: TESSERACT_LANG });
+  try { const { data } = await worker.recognize(canvas); return data.text || ''; }
+  finally { worker.terminate().catch(() => {}); }
+}
+
+async function lerPDF(file) {
+  if (typeof pdfjsLib === 'undefined') { await carregarScript(PDFJS_URL); pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER; }
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const page = await pdf.getPage(1);
+  const conteudo = await page.getTextContent();
+  const texto = conteudo.items.map(i => i.str).join(' ');
+  if (/comiss|total/i.test(texto)) return texto;
+  const vp = page.getViewport({ scale: 2.5 });
+  const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  return ocr(c);
+}
+
+async function escolherArquivo() {
+  const file = $('arquivo').files[0];
+  if (!file) return;
+  if (file.size > 10 * 1024 * 1024) { status('O arquivo passa de 10 MB. Mande um print menor.', 'erro'); return; }
+  const ehPDF = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  if (!ehPDF && !/^image\//.test(file.type)) { status('Mande uma imagem (print ou foto) ou um PDF.', 'erro'); return; }
+  arquivoAtual = file; textoLido = ''; lidoAuto = false;
+  $('previa').innerHTML = ehPDF ? `<div class="arq">📄 ${esc(file.name)}</div>` : `<img alt="Print escolhido"><div class="arq">${esc(file.name)}</div>`;
+  if (!ehPDF) $('previa').querySelector('img').src = URL.createObjectURL(file);
+  $('area-escolher').querySelector('span').textContent = '🔄 Trocar o print';
+  ['v-comissao','v-premio','v-total'].forEach(id => $(id).value = '');
+  $('confirmo').checked = false;
+  $('campos').style.display = 'block';
+  status('⏳ Lendo os valores do print… (na primeira vez pode levar alguns segundos)', 'info');
+  atualizarBotao();
+  try {
+    textoLido = ehPDF ? await lerPDF(file) : await ocr(await imagemParaCanvas(file));
+    const v = lerValores(textoLido);
+    if (v.comissao != null) $('v-comissao').value = paraTexto(v.comissao);
+    if (v.premio != null) $('v-premio').value = paraTexto(v.premio);
+    if (v.total != null) $('v-total').value = paraTexto(v.total);
+    lidoAuto = v.comissao != null && v.total != null;
+    if (lidoAuto) status('Li estes valores no seu print. <b>Confira com atenção</b> e corrija se precisar.', 'ok');
+    else status('Não consegui ler todos os valores. Por favor, <b>digite</b> os valores que estão no print.', 'aviso');
+  } catch (e) {
+    status('Não consegui ler o print automaticamente. Por favor, <b>digite</b> os valores abaixo.', 'aviso');
+  }
+  conferirSoma();
+}
+
+function valores() {
+  return { comissao: paraNumero($('v-comissao').value), premio: paraNumero($('v-premio').value), total: paraNumero($('v-total').value) };
+}
+
+function conferirSoma() {
+  const v = valores();
+  let ok = v.comissao != null && v.premio != null && v.total != null && v.comissao >= 0 && v.premio >= 0 && v.total > 0;
+  let msg = '';
+  if (ok && Math.abs(v.comissao + v.premio - v.total) > 0.009) {
+    ok = false;
+    msg = `<div class="status erro">A soma não bate: comissão + prêmio = <b>R$ ${paraTexto(Math.round((v.comissao + v.premio) * 100) / 100)}</b>, mas o total está R$ ${paraTexto(v.total)}. Confira no print.</div>`;
+  }
+  $('aviso-soma').innerHTML = msg;
+  atualizarBotao(ok);
+  return ok;
+}
+
+function atualizarBotao(somaOk) {
+  if (somaOk === undefined) somaOk = false;
+  $('btn-enviar').disabled = !(arquivoAtual && somaOk && $('confirmo').checked);
+}
+
+function extensao(file) {
+  const porTipo = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'application/pdf': 'pdf' }[file.type];
+  return porTipo || ((file.name.match(/\.([a-z0-9]{2,5})$/i) || [])[1] || 'jpg').toLowerCase();
+}
+
+async function enviar() {
+  if (!conferirSoma() || !$('confirmo').checked || !arquivoAtual) return;
+  const v = valores();
+  const btn = $('btn-enviar');
+  btn.disabled = true; btn.textContent = 'Enviando…';
+  try {
+    const agora = new Date();
+    const aleatorio = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
+    const caminho = `${TOKEN}/${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}/${agora.getTime()}-${aleatorio}.${extensao(arquivoAtual)}`;
+    if (!DEMO) {
+      const up = await fetch(`${SB_URL}/storage/v1/object/${BUCKET}/${caminho}`, {
+        method: 'POST',
+        headers: { apikey: SB_KEY, 'Content-Type': arquivoAtual.type || 'application/octet-stream', 'x-upsert': 'false' },
+        body: arquivoAtual
+      });
+      if (!up.ok) throw new Error('O arquivo não foi enviado. Verifique a internet e tente de novo.');
+      const r = await fetch(`${SB_URL}/rest/v1/rpc/registrar_envio_print`, {
+        method: 'POST',
+        headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          p_token: TOKEN, p_path: caminho, p_nome_arquivo: arquivoAtual.name,
+          p_comissao: v.comissao, p_premio: v.premio, p_total: v.total,
+          p_lido_automatico: lidoAuto, p_texto_lido: textoLido.slice(0, 4000), p_observacao: $('v-obs').value
+        })
+      });
+      if (!r.ok) { let m = ''; try { m = (await r.json()).message; } catch (e) {} throw new Error(m || 'Não foi possível registrar o envio.'); }
+    }
+    $('resumo-ok').innerHTML = `Comissão: <b>R$ ${paraTexto(v.comissao)}</b><br>Prêmio: <b>R$ ${paraTexto(v.premio)}</b><br>Total da nota: <b>R$ ${paraTexto(v.total)}</b>`;
+    mostrar('tela-ok');
+  } catch (e) {
+    status('❌ ' + esc(e.message), 'erro');
+    btn.disabled = false; btn.textContent = 'Enviar para o escritório';
+  }
+}
+
+async function iniciar() {
+  if (!DEMO && TOKEN.length < 24) { mostrar('tela-invalido'); return; }
+  let info = null;
+  try {
+    if (DEMO) info = { nome: 'Cliente de teste', mes: new Date().getMonth(), ano: new Date().getFullYear(), enviados_no_mes: 0 };
+    else {
+      const r = await fetch(`${SB_URL}/rest/v1/rpc/link_envio_info`, { method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_token: TOKEN }) });
+      info = r.ok ? await r.json() : null;
+    }
+  } catch (e) { info = null; }
+  if (!info || !info.nome) { mostrar('tela-invalido'); return; }
+  $('ola').textContent = `Olá, ${info.nome}!`;
+  if (info.enviados_no_mes > 0) status(`Você já enviou ${info.enviados_no_mes} print(s) em ${MESES[info.mes]}. Se for outro, pode enviar normalmente.`, 'info');
+  mostrar('tela-envio');
+}
+
+$('arquivo').addEventListener('change', escolherArquivo);
+['v-comissao','v-premio','v-total'].forEach(id => $(id).addEventListener('input', conferirSoma));
+['v-comissao','v-premio','v-total'].forEach(id => $(id).addEventListener('blur', () => { const n = paraNumero($(id).value); if (n != null) $(id).value = paraTexto(n); conferirSoma(); }));
+$('confirmo').addEventListener('change', () => conferirSoma());
+$('btn-enviar').addEventListener('click', enviar);
+iniciar();
+</script>
+</body>
+</html>

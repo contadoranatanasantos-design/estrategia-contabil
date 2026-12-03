@@ -6758,15 +6758,15 @@ function cartaoConferirPrint(env) {
   const imagem = pdf
     ? `<div style="text-align:center;padding:30px 10px;color:#6B7280;font-size:13px"><i class="ti ti-file-type-pdf" style="font-size:36px"></i><br>O print veio em PDF.<br><button class="btn btn-sm btn-navy" style="margin-top:8px" onclick="abrirPdfConfPrint('${env.id}')"><i class="ti ti-eye"></i> Abrir o PDF</button></div>`
     : url
-      ? `<img src="${url}" alt="Print da comissão" onload="printVistoConf('${env.id}')" onclick="ampliarPrint(this.src)" style="width:100%;max-height:360px;object-fit:contain;cursor:zoom-in;display:block;border-radius:6px;background:#fff">`
+      ? `<img src="${url}" alt="Print da comissão" onload="printVistoConf('${env.id}')" onclick="ampliarPrint(this.src)" style="width:100%;height:calc(100vh - 150px);min-height:420px;object-fit:contain;cursor:zoom-in;display:block;border-radius:6px;background:#fff">`
       : `<div style="text-align:center;padding:30px 10px;color:#9CA3AF;font-size:12px">Não consegui carregar o print.<br><button class="btn btn-sm" style="margin-top:8px" onclick="abrirPdfConfPrint('${env.id}')">Abrir em outra aba</button></div>`;
   return `<div id="conf-print-${env.id}" data-conf-pendente="1" style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;padding:16px;border-bottom:1px solid var(--border)">
-    <div style="flex:1 1 380px;min-width:0">
+    <div style="flex:0 0 300px;min-width:0">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">${titulo}
         <span class="badge ${env.lido_automatico ? 'badge-info' : 'badge-navy'}">${env.lido_automatico ? 'lido do print' : 'digitado pelo cliente'}</span>
         <span style="font-size:11px;color:#9CA3AF">enviado em ${new Date(env.created_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</span></div>
       ${env.observacao ? `<div style="font-size:12px;color:#92400E;background:#FEF3C7;border-radius:6px;padding:4px 8px;margin-bottom:8px"><i class="ti ti-message"></i> ${escaparTexto(env.observacao)}</div>` : ''}
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+      <div style="display:grid;grid-template-columns:1fr;gap:8px">
         ${campo('c', 'Valor da comissão', env.comissao)}${campo('p', 'Valor do prêmio', env.premio)}${campo('t', 'Valor total da nota', env.total, 'color:#065F46')}
       </div>
       <div id="conf-soma-${env.id}" style="font-size:12px;margin-top:6px">${htmlSomaConf(Number(env.comissao), Number(env.premio), Number(env.total))}</div>
@@ -6777,7 +6777,7 @@ function cartaoConferirPrint(env) {
         </select></div>
       <div id="conf-trava-${env.id}" style="margin-top:12px">${htmlConfTrava(env)}</div>
     </div>
-    <div style="flex:0 1 360px;min-width:240px;border:1px solid var(--border);border-radius:10px;padding:8px;background:#F9FAFB">
+    <div style="flex:1 1 400px;min-width:260px;border:1px solid var(--border);border-radius:10px;padding:8px;background:#F9FAFB">
       <div style="font-size:11px;color:#6B7280;margin-bottom:6px;display:flex;justify-content:space-between"><span><i class="ti ti-photo"></i> Print enviado pelo cliente</span>${url && !pdf ? '<span>clique para ampliar</span>' : ''}</div>
       ${imagem}
     </div>

@@ -6839,8 +6839,8 @@ function cartaoNotaNfse(e) {
       ${e.erro ? `<div style="margin-top:8px;background:#FEE2E2;color:#991B1B;border-radius:8px;padding:8px 12px;font-size:12.5px"><strong>A Receita (ou o sistema) apontou:</strong> ${escaparTexto(e.erro)}</div>` : ''}
       <div id="nfse-teste-${e.id}"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
-        ${env ? `<button class="btn btn-sm" onclick="verPrintNfse('${env.id}')"><i class="ti ti-eye"></i> Ver print</button>` : ''}
-        ${travada ? '' : !e.tomador_id ? '<span style="margin-left:auto;font-size:12px;color:#92400E">Escolha o tomador para conferir e testar.</span>' : `<label style="display:flex;gap:6px;align-items:center;font-size:13px;cursor:pointer;margin-left:auto"><input type="checkbox" ${e.situacao === 'conferida' ? 'checked' : ''} onchange="conferirNotaNfse('${e.id}', this.checked)"> Conferi esta nota</label>`}
+        ${env ? `<button class="btn btn-sm ${nfsePrintVisto(env.id) ? '' : 'btn-navy'}" onclick="verPrintNfse('${env.id}')"><i class="ti ti-eye"></i> Ver print${nfsePrintVisto(env.id) ? ' <i class="ti ti-check" style="color:var(--success)"></i>' : ''}</button>` : '<span style="font-size:12px;color:var(--danger)">print apagado: não dá para conferir</span>'}
+        ${travada ? '' : !e.tomador_id ? '<span style="margin-left:auto;font-size:12px;color:#92400E">Escolha o tomador para conferir e testar.</span>' : !env || (!nfsePrintVisto(env.id) && e.situacao !== 'conferida') ? `<span style="margin-left:auto;font-size:12px;color:#92400E"><i class="ti ti-lock"></i> Abra o print (Ver print) para liberar o "Conferi esta nota".</span>` : `<label style="display:flex;gap:6px;align-items:center;font-size:13px;cursor:pointer;margin-left:auto"><input type="checkbox" ${e.situacao === 'conferida' ? 'checked' : ''} onchange="conferirNotaNfse('${e.id}', this.checked)"> Conferi esta nota (valor igual ao do print)</label>`}
         ${travada || !e.tomador_id ? '' : `<button class="btn btn-sm" onclick="testarNotaNfse('${e.id}')"><i class="ti ti-flask"></i> Testar na Receita</button>`}
         ${NFSE_PRODUCAO_LIBERADA && !travada ? `<button class="btn btn-sm btn-success" ${e.situacao === 'conferida' || e.situacao === 'erro' ? '' : 'disabled style="opacity:.5"'} onclick="emitirNotaNfse('${e.id}')"><i class="ti ti-send"></i> Emitir</button>` : ''}
         ${e.situacao === 'emitida' ? `<button class="btn btn-sm" onclick="baixarPdfNfse('${e.id}')"><i class="ti ti-file-type-pdf"></i> PDF da nota</button><span style="font-size:11px;color:#9CA3AF">chave ${escaparTexto(e.chave_acesso || '')}</span>` : ''}
@@ -6854,9 +6854,17 @@ async function verPrintNfse(envioId) {
   if (!env?.storage_path) return;
   const r = await storageFetch(`/object/sign/prints-comissao/${env.storage_path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 3600 }) });
   const data = await r.json().catch(() => ({}));
-  if (data.signedURL) window.open(SB_URL + '/storage/v1' + data.signedURL, '_blank');
+  if (data.signedURL) {
+    window.open(SB_URL + '/storage/v1' + data.signedURL, '_blank');
+    // Trava: o "Conferi esta nota" só libera depois que ela abriu o print daquela nota.
+    const vistos = nfsePrintsVistos(); vistos[envioId] = new Date().toISOString();
+    localStorage.setItem('nfse_prints_vistos', JSON.stringify(vistos));
+    renderNfseEmitir();
+  }
   else toast('Não consegui abrir o print.', 'error');
 }
+function nfsePrintsVistos() { try { return JSON.parse(localStorage.getItem('nfse_prints_vistos') || '{}'); } catch { return {}; } }
+function nfsePrintVisto(envioId) { return !!nfsePrintsVistos()[envioId]; }
 function acharNotaNfse(id) { return window._nfse.emissoes.find(x => x.id === id); }
 async function atualizarNotaNfse(id, dados) {
   const res = await api(`nfse_emissoes?id=eq.${id}&situacao=in.(preparada,conferida,erro)`, 'PATCH', dados);
@@ -6880,6 +6888,7 @@ async function conferirNotaNfse(id, sim) {
   const e = acharNotaNfse(id);
   const tom = window._nfse.tomadores.find(t => t.id === e.tomador_id);
   if (sim && !tom) { toast('Escolha o tomador antes de conferir.', 'error'); renderNfseEmitir(); return; }
+  if (sim && !(e.envio_print_id && nfsePrintVisto(e.envio_print_id))) { toast('Abra o print desta nota (Ver print) antes de conferir.', 'error'); renderNfseEmitir(); return; }
   if (sim && !String(e.descricao || '').trim()) { toast('A descrição está vazia.', 'error'); renderNfseEmitir(); return; }
   if (sim && tom?.tipo_descricao === 'comissao_premio_total') {
     const m = String(e.descricao || '').match(/VALOR TOTAL DA NF:\s*([\d.]+,\d{2})/i);

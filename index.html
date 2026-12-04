@@ -4476,6 +4476,117 @@ function definirFiltroCertificado(f) {
   filtrarCertificados();
 }
 
+// ===== Validar as senhas de todos os certificados A1 de uma vez =====
+// Roda no navegador dela, com o login dela: baixa cada .pfx, tenta a senha já guardada e, se não abrir,
+// as senhas que ela digitar na hora. Grava a que abrir. As senhas digitadas não ficam salvas em mais lugar nenhum
+// (e não estão escritas neste código, que é público no GitHub).
+const FORGE_URL = 'https://cdn.jsdelivr.net/npm/node-forge@1.3.1/dist/forge.min.js';
+const FORGE_SRI = 'sha384-xE6n3RBMZWgwAhyzoIMfY7HN3oDBa/+HBwFFNyxsdY8kseup7C4Blx1yDzprEESV';
+function carregarForge() {
+  if (window.forge?.pkcs12) return Promise.resolve();
+  return new Promise((ok, erro) => {
+    const s = document.createElement('script');
+    s.src = FORGE_URL; s.integrity = FORGE_SRI; s.crossOrigin = 'anonymous';
+    s.onload = ok; s.onerror = () => erro(new Error('não consegui carregar o leitor de certificados'));
+    document.head.appendChild(s);
+  });
+}
+// Abre o .pfx com uma senha. Devolve a data de vencimento, 'senha' (não abriu) ou 'arquivo' (não é um .pfx).
+function abrirPfxNavegador(binario, senha) {
+  let asn1;
+  try { asn1 = forge.asn1.fromDer(forge.util.createBuffer(binario)); } catch (e) { return { erro: 'arquivo' }; }
+  try {
+    const p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, senha);
+    const certs = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || [];
+    const keys = [forge.pki.oids.pkcs8ShroudedKeyBag, forge.pki.oids.keyBag].flatMap(t => p12.getBags({ bagType: t })[t] || []);
+    if (!keys.length) return { erro: 'semchave' };
+    const titular = certs.find(c => c.cert?.publicKey?.n && keys[0].key?.n && c.cert.publicKey.n.equals(keys[0].key.n)) || certs[0];
+    return { validoAte: titular?.cert?.validity?.notAfter || null };
+  } catch (e) {
+    return { erro: /password|MAC/i.test(e.message || '') ? 'senha' : 'arquivo' };
+  }
+}
+
+function abrirValidarSenhasCert() {
+  let ov = document.getElementById('ov-validar-cert');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.className = 'overlay'; ov.id = 'ov-validar-cert';
+    ov.onclick = ev => { if (ev.target === ov && !window._validandoCert) ov.classList.remove('show'); };
+    document.body.appendChild(ov);
+  }
+  ov.innerHTML = `<div class="modal" style="width:680px;max-height:90vh;overflow:auto">
+    <div class="modal-title">Validar as senhas de todos os certificados</div>
+    <div class="modal-sub">O sistema abre cada certificado A1 guardado. Primeiro tenta a senha que já está salva; se não abrir, tenta as senhas que você digitar abaixo e <strong>salva a que abrir</strong>. Nada é emitido nem enviado para fora do sistema.</div>
+    <div class="field"><label>Senhas para tentar (separe com espaço)</label>
+      <input type="text" id="validar-cert-senhas" autocomplete="off" data-lpignore="true" spellcheck="false" style="-webkit-text-security:disc" placeholder="ex.: as senhas que vocês costumam usar"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-bottom:10px">
+      <button class="btn" onclick="document.getElementById('ov-validar-cert').classList.remove('show')">Fechar</button>
+      <button class="btn btn-navy" id="validar-cert-btn" onclick="validarSenhasCert()"><i class="ti ti-key"></i> Validar todos</button>
+    </div>
+    <div id="validar-cert-resultado"></div>
+  </div>`;
+  ov.classList.add('show');
+  document.getElementById('validar-cert-senhas').focus();
+}
+
+async function validarSenhasCert() {
+  const extras = [...new Set(document.getElementById('validar-cert-senhas').value.split(/\s+/).filter(Boolean))];
+  const box = document.getElementById('validar-cert-resultado');
+  const btn = document.getElementById('validar-cert-btn');
+  try { await carregarForge(); } catch (e) { toast('Não consegui carregar o leitor de certificados. Confira a internet e tente de novo.', 'error'); return; }
+  const nomes = Object.fromEntries((clientesCertificados || []).map(c => [c.id, c.razao_social]));
+  const lista = Object.values(certificadosMap).filter(c => nomes[c.cliente_id]).sort((a, b) => nomes[a.cliente_id].localeCompare(nomes[b.cliente_id]));
+  window._validandoCert = true; btn.disabled = true;
+  const res = [];
+  const ROT = {
+    salva: ['#059669', 'ok: a senha salva já abre'], corrigida: ['#059669', 'ok: senha encontrada e salva agora'],
+    senha: ['#DC2626', 'nenhuma senha abriu: digite a certa no certificado'], arquivo: ['#DC2626', 'arquivo não é um certificado .pfx válido: anexe de novo'],
+    naoA1: ['#B45309', 'não é A1 (.pfx): não serve para emitir pelo sistema'], baixar: ['#DC2626', 'não consegui baixar o arquivo'],
+    semchave: ['#DC2626', 'o arquivo não tem a chave privada'], gravar: ['#DC2626', 'abriu, mas não consegui salvar a senha: tente de novo']
+  };
+  const desenhar = (fim) => {
+    const ok = res.filter(r => r.st === 'salva' || r.st === 'corrigida').length;
+    box.innerHTML = `<div style="font-size:13px;margin-bottom:8px">${fim ? '<strong>Pronto.</strong> ' : '<i class="ti ti-loader"></i> Conferindo... '}${res.length} de ${lista.length} · <span style="color:#059669"><strong>${ok}</strong> ok</span> · <span style="color:#DC2626"><strong>${res.length - ok}</strong> com problema</span></div>
+      <table class="table"><tbody>${[...res].sort((a, b) => (['salva', 'corrigida'].includes(a.st) ? 1 : 0) - (['salva', 'corrigida'].includes(b.st) ? 1 : 0)).map(r => `<tr>
+        <td style="font-size:12.5px">${escaparTexto(r.nome)}</td>
+        <td style="font-size:12px;color:${ROT[r.st][0]}">${ROT[r.st][1]}${r.venc ? `<div style="color:${r.venc < new Date() ? '#DC2626' : '#6B7280'}">${r.venc < new Date() ? 'VENCIDO em ' : 'vence em '}${r.venc.toLocaleDateString('pt-BR')}</div>` : ''}</td></tr>`).join('')}</tbody></table>`;
+  };
+  for (const c of lista) {
+    const item = { nome: nomes[c.cliente_id] };
+    res.push(item);
+    if (!/\.(pfx|p12)$/i.test(c.nome_arquivo || '')) { item.st = 'naoA1'; desenhar(); continue; }
+    let binario;
+    try {
+      const r = await storageFetch(`/object/certificados/${c.storage_path}`);
+      if (!r.ok) throw new Error(r.status);
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      binario = '';
+      for (let i = 0; i < bytes.length; i += 8192) binario += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    } catch (e) { item.st = 'baixar'; desenhar(); continue; }
+    const salva = c.senha || '';
+    const tentativas = [...new Set([salva, salva.trim(), ...extras])];
+    let achou = null, ultimo = 'senha';
+    for (const s of tentativas) {
+      const a = abrirPfxNavegador(binario, s);
+      if (!a.erro) { achou = { senha: s, venc: a.validoAte }; break; }
+      ultimo = a.erro;
+      if (a.erro !== 'senha') break;
+      await new Promise(r => setTimeout(r));
+    }
+    if (!achou) { item.st = ultimo; desenhar(); continue; }
+    item.venc = achou.venc;
+    if (achou.senha === salva) item.st = 'salva';
+    else {
+      const g = await api(`certificados?id=eq.${c.id}`, 'PATCH', { senha: achou.senha });
+      if (Array.isArray(g) && g.length) { item.st = 'corrigida'; c.senha = achou.senha; } else item.st = 'gravar';
+    }
+    desenhar();
+  }
+  desenhar(true);
+  window._validandoCert = false; btn.disabled = false;
+}
+
 async function pagCertificados() {
   filtroCertificadoAtivo = 'todos';
   const clientes = await api('clientes?select=id,razao_social,telefone&status=eq.Ativo&order=razao_social');
@@ -4497,6 +4608,7 @@ async function pagCertificados() {
   c.innerHTML = `
     <div class="page-header">
       <div class="page-header-title">Certificado Digital</div>
+      <button class="btn btn-navy" onclick="abrirValidarSenhasCert()"><i class="ti ti-key"></i> Validar senhas de todos</button>
     </div>
     <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
       <button class="btn btn-sm filtro-cert-btn btn-navy" id="filtro-cert-todos" onclick="definirFiltroCertificado('todos')">Todos (${clientes.length})</button>
@@ -6547,12 +6659,13 @@ function renderPrints() {
   const faltam = comLink.filter(cl => !enviosPor[cl.id]);
   const semLink = lista.filter(cl => !linkPor[cl.id]);
   const emitidas = enviaram.filter(cl => enviosPor[cl.id].every(e => e.status === 'emitida'));
+  const todosEnvios = Object.values(enviosPor).flat();
+  const paraConferir = window._prints.nfseOk ? todosEnvios.filter(confPrintPendente) : [];
   document.getElementById('prints-metricas').innerHTML = `
     <div class="metric"><div class="metric-label">Com link</div><div class="metric-value">${comLink.length}</div><div class="metric-sub">de ${lista.length} clientes da lista</div></div>
-    <div class="metric"><div class="metric-label">Enviaram em ${meses[mesSel]}</div><div class="metric-value">${enviaram.length}</div></div>
+    <div class="metric"><div class="metric-label">Enviaram em ${meses[mesSel]}</div><div class="metric-value">${enviaram.length}</div>${window._prints.nfseOk ? `<div class="metric-sub">${todosEnvios.length - paraConferir.length} conferido(s) · <strong style="color:${paraConferir.length ? '#B45309' : '#059669'}">${paraConferir.length} falta(m) conferir</strong></div>` : ''}</div>
     <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Faltam enviar</div><div class="metric-value">${faltam.length}</div><div class="metric-sub">têm link e não mandaram</div></div>
     <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Notas já emitidas</div><div class="metric-value">${emitidas.length}</div><div class="metric-sub">de ${enviaram.length} que enviaram</div></div>`;
-  const paraConferir = window._prints.nfseOk ? Object.values(enviosPor).flat().filter(confPrintPendente) : [];
   const filtros = [['todos', 'Todos', lista.length], ['enviaram', 'Enviaram', enviaram.length], ['faltam', 'Faltam enviar', faltam.length], ['pendentes', 'Falta emitir a nota', enviaram.length - emitidas.length], ['semlink', 'Sem link', semLink.length]];
   document.getElementById('prints-filtros').innerHTML = (window._prints.nfseOk
     ? `<button class="btn btn-sm ${filtroPrints === 'conferir' ? 'btn-navy' : ''}" style="${filtroPrints !== 'conferir' && paraConferir.length ? 'background:#16A34A;color:#fff;border-color:#16A34A' : ''}" onclick="filtroPrints='conferir';renderPrints()"><i class="ti ti-checks"></i> Conferir valores (${paraConferir.length})</button>` : '') +
@@ -7494,7 +7607,7 @@ function renderCertPerfilNfse(aberto) {
       <div style="margin-top:10px">
         <div class="field"><label>Arquivo do certificado A1 (.pfx ou .p12)</label><input type="file" id="nfp-cert-arquivo" accept=".pfx,.p12"></div>
         <div class="grid-2" style="gap:10px">
-          <div class="field"><label>Senha do certificado</label><input type="password" id="nfp-cert-senha" autocomplete="new-password" placeholder="${cert ? 'em branco = manter a atual' : 'senha'}"></div>
+          <div class="field"><label>Senha do certificado</label><input type="text" id="nfp-cert-senha" autocomplete="off" data-lpignore="true" spellcheck="false" style="-webkit-text-security:disc" placeholder="${cert ? 'em branco = manter a atual' : 'senha'}"></div>
           <div class="field"><label>Data de vencimento *</label><input type="date" id="nfp-cert-venc" value="${cert?.data_vencimento || ''}"></div>
         </div>
         <div style="font-size:11px;color:#6B7280;margin-bottom:8px">Fica guardado no mesmo lugar da tela Certificado Digital. ${cert ? 'O certificado antigo é substituído só depois que o novo for salvo.' : ''}</div>
@@ -7555,7 +7668,7 @@ async function salvarCertPerfilNfse() {
     renderNfsePerfis();
   } catch (e) {
     console.error('Certificado não salvo:', e);
-    toast('Não consegui salvar o certificado. Nada foi apagado; tente de novo.', 'error');
+    toast(`Não consegui salvar o certificado (${e.message || e}). Nada foi apagado; tente de novo.`, 'error');
     btn.disabled = false; btn.innerHTML = '<i class="ti ti-device-floppy"></i> Salvar certificado';
   }
 }

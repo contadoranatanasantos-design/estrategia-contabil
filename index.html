@@ -3162,6 +3162,147 @@ function abrirTesteFilaGuias() {
   window._filaGuias.teste = null; renderFilaGuias();
 }
 
+// ---- ENVIAR AS NOTAS EMITIDAS PELO WHATSAPP (sem link) ----
+// Fila: ao clicar, baixa o PDF da nota e a declaração do Simples daquele cliente (pasta Downloads, com o nome da
+// empresa no arquivo) e abre o WhatsApp dele com a mensagem pronta. Ela arrasta os 2 arquivos e aperta Enter.
+// "Enviado" fica guardado neste computador (localStorage nf_whats_ANO_MES).
+const MSG_WHATS_NF_PADRAO = 'Olá! Segue em anexo a nota fiscal nº {numero} da sua comissão, já emitida, junto com a declaração do Simples Nacional da empresa {empresa}.\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nEquipe Estratégia Contábil';
+const chaveEnviadasNf = () => `nf_whats_${anoSel}_${mesSel}`;
+const msgWhatsNf = () => localStorage.getItem('msg_whats_nf') || MSG_WHATS_NF_PADRAO;
+const empresaCurtaNf = cl => (cl.razao_social || '').replace(/^[0-9.\-\/ ]+/, '').trim();
+
+async function abrirFilaNotasWhats() {
+  if (!document.getElementById('ov-fila-nf')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-fila-nf" onclick="if(event.target===this)fecharFilaNotasWhats()"><div class="modal" style="width:680px;max-height:92vh;overflow-y:auto" id="fila-nf"></div></div>`);
+  document.getElementById('ov-fila-nf').classList.add('show');
+  document.getElementById('fila-nf').innerHTML = '<div style="padding:20px;color:#9CA3AF">Carregando...</div>';
+  const [clientes, emitidas] = await Promise.all([
+    api('clientes?select=id,razao_social,telefone'),
+    api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&situacao=eq.emitida&select=id,cliente_id,numero_nfse,emitida_em&order=emitida_em`)
+  ]);
+  const lista = Array.isArray(emitidas) ? emitidas : [];
+  const ids = [...new Set(lista.map(e => e.cliente_id))];
+  const docs = ids.length ? await api(`documentos?tipo=eq.nf&cliente_id=in.(${ids.join(',')})&select=cliente_id,nome_arquivo,storage_path,mes,ano&order=nome_arquivo`) : [];
+  // Só o PDF e a declaração de cada nota emitida (da pasta do mês da emissão), nada mais da pasta.
+  const docsPor = {}, notasPor = {};
+  for (const e of lista) {
+    const { mesDoc, anoDoc } = mesAnoNfse(e);
+    const nomes = [nomePdfNfse(e), nomeDeclNfse(e)];
+    (notasPor[e.cliente_id] = notasPor[e.cliente_id] || []).push(numeroNotaNfse(e));
+    docsPor[e.cliente_id] = docsPor[e.cliente_id] || [];
+    for (const d of (Array.isArray(docs) ? docs : [])) {
+      if (d.cliente_id === e.cliente_id && d.mes === mesDoc && d.ano === anoDoc && nomes.includes(d.nome_arquivo)
+        && !docsPor[d.cliente_id].some(x => x.nome_arquivo === d.nome_arquivo)) docsPor[d.cliente_id].push(d);
+    }
+  }
+  let enviadas = [];
+  try { enviadas = JSON.parse(localStorage.getItem(chaveEnviadasNf()) || '[]'); } catch (x) { enviadas = []; }
+  window._filaNf = {
+    clientes: (Array.isArray(clientes) ? clientes : []).filter(cl => notasPor[cl.id]).sort((a, b) => (a.razao_social || '').localeCompare(b.razao_social || '')),
+    docsPor, notasPor, enviados: new Set(enviadas), pronto: null, falhou: {}
+  };
+  renderFilaNotasWhats();
+}
+function fecharFilaNotasWhats() { document.getElementById('ov-fila-nf')?.classList.remove('show'); }
+
+function mensagemWhatsNf(cl) {
+  return msgWhatsNf()
+    .replace(/\{empresa\}/g, empresaCurtaNf(cl))
+    .replace(/\{numero\}/g, (window._filaNf.notasPor[cl.id] || []).join(' e '))
+    .replace(/\{competencia\}/g, `${meses[mesSel]}/${anoSel}`);
+}
+
+// Busca os arquivos do cliente (antes do clique, para o clique ser na hora).
+async function prepararArquivosNf(cl) {
+  const docs = window._filaNf.docsPor[cl.id] || [];
+  if (!docs.some(d => /\.pdf$/i.test(d.nome_arquivo))) throw new Error('o PDF da nota não está na pasta (clique em Completar pasta)');
+  const arquivos = [];
+  for (const d of docs) {
+    const r = await storageFetch(`/object/sign/documentos/${d.storage_path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 600 }) });
+    const data = await r.json();
+    if (!data.signedURL) throw new Error('não consegui baixar ' + d.nome_arquivo);
+    const blob = await (await fetch(SB_URL + '/storage/v1' + data.signedURL)).blob();
+    // Nome com a empresa, para não misturar na pasta Downloads (vários clientes têm "NF 02.pdf").
+    const nome = d.nome_arquivo.replace(/(\.[a-z0-9]+)$/i, ` - ${empresaCurtaNf(cl).replace(/[\/:*?"<>|]/g, '').slice(0, 60).trim()}$1`);
+    arquivos.push({ nome, blob });
+  }
+  return arquivos;
+}
+function baixarBlobsNf(arquivos) {
+  for (const a of arquivos) {
+    const url = URL.createObjectURL(a.blob), el = document.createElement('a');
+    el.href = url; el.download = a.nome;
+    document.body.appendChild(el); el.click(); document.body.removeChild(el);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+}
+function marcarEnviadaNf(clienteId) {
+  const f = window._filaNf;
+  f.enviados.add(clienteId);
+  localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...f.enviados]));
+}
+
+function renderFilaNotasWhats() {
+  const f = window._filaNf, cls = f.clientes;
+  const tel = cl => (cl.telefone || '').replace(/\D/g, '');
+  const proximo = cls.find(cl => !f.enviados.has(cl.id) && tel(cl) && !f.falhou[cl.id]);
+  const feitos = cls.filter(cl => f.enviados.has(cl.id)).length;
+  const pronto = f.pronto && proximo && f.pronto.clienteId === proximo.id ? f.pronto : null;
+  document.getElementById('fila-nf').innerHTML = `
+    <div class="modal-title">Notas de ${meses[mesSel]}/${anoSel} pelo WhatsApp — ${feitos} de ${cls.length} enviadas</div>
+    <div class="modal-sub">Clique em <strong>Abrir próximo</strong>: o PDF da nota e a declaração do Simples vão para a pasta <strong>Downloads</strong> (com o nome da empresa no arquivo) e o WhatsApp abre na conversa do cliente com a mensagem pronta. <strong>Arraste os 2 arquivos</strong> para a conversa, aperte <strong>Enter</strong>, volte aqui e clique de novo.</div>
+    <div class="field" style="margin:0 0 10px"><label>Mensagem <span style="font-weight:400;color:#6B7280">({empresa} e {numero} são trocados sozinhos)</span></label><textarea rows="6" style="font-size:13px" onchange="localStorage.setItem('msg_whats_nf', this.value)">${escaparTexto(msgWhatsNf())}</textarea></div>
+    <div style="margin:10px 0">${proximo
+      ? (pronto
+        ? `<button class="btn btn-success" style="width:100%;justify-content:center;height:44px;font-size:15px" onclick="abrirProximoNotasWhats()"><i class="ti ti-brand-whatsapp"></i> Abrir próximo: ${escaparTexto(proximo.razao_social)}</button>`
+        : `<button class="btn" style="width:100%;justify-content:center;height:44px" disabled><i class="ti ti-loader"></i> Preparando os arquivos de ${escaparTexto(proximo.razao_social)}...</button>`)
+      : `<div style="text-align:center;padding:12px;background:#ECFDF5;border-radius:8px;color:#065F46;font-weight:500"><i class="ti ti-circle-check"></i> Todos com telefone já foram enviados.</div>`}</div>
+    <div style="max-height:320px;overflow-y:auto"><table class="table"><tbody>${cls.map(cl => {
+      const feito = f.enviados.has(cl.id);
+      const tem = (f.docsPor[cl.id] || []).map(d => /\.pdf$/i.test(d.nome_arquivo) ? 'PDF' : 'declaração').join(' + ') || 'nada na pasta';
+      return `<tr><td style="${feito ? 'color:#9CA3AF' : ''}">${escaparTexto(cl.razao_social)}<div style="font-size:11px;color:#9CA3AF">NF ${escaparTexto((f.notasPor[cl.id] || []).join(', '))} · ${tem}</div></td>
+        <td style="font-size:12px">${f.falhou[cl.id] && !feito ? `<span style="color:var(--danger)">pulado: ${escaparTexto(f.falhou[cl.id])}</span>` : feito ? '<span class="badge badge-success">enviado</span>' : tel(cl) ? '<span style="color:#9CA3AF">na fila</span>' : '<span style="color:var(--danger)">sem telefone</span>'}</td>
+        <td style="text-align:right;white-space:nowrap">${tel(cl) && (feito || f.falhou[cl.id]) ? `<button class="btn btn-sm" onclick="reenviarNotasWhats('${cl.id}')">${feito ? 'abrir de novo' : 'tentar de novo'}</button>` : ''}
+          ${feito ? `<button class="btn btn-sm" title="Voltar para a fila" onclick="desfazerEnviadaNf('${cl.id}')"><i class="ti ti-arrow-back-up"></i></button>` : ''}</td></tr>`;
+    }).join('')}</tbody></table></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px">
+      <span style="font-size:12px;color:#6B7280">Se o navegador perguntar, permita <strong>baixar vários arquivos</strong>.</span>
+      <button class="btn" onclick="fecharFilaNotasWhats()">Fechar</button></div>`;
+  if (proximo && !pronto && !f.preparando) {
+    f.preparando = true;
+    prepararArquivosNf(proximo).then(arquivos => { f.pronto = { clienteId: proximo.id, arquivos }; })
+      .catch(x => { f.falhou[proximo.id] = x.message; })
+      .finally(() => { f.preparando = false; if (document.getElementById('ov-fila-nf')?.classList.contains('show')) renderFilaNotasWhats(); });
+  }
+}
+
+function abrirProximoNotasWhats() {
+  const f = window._filaNf, pr = f.pronto;
+  if (!pr) return;
+  const cl = f.clientes.find(c => c.id === pr.clienteId);
+  baixarBlobsNf(pr.arquivos);
+  whatsGuias(cl.telefone, mensagemWhatsNf(cl));
+  f.pronto = null;
+  marcarEnviadaNf(cl.id);
+  renderFilaNotasWhats();
+}
+async function reenviarNotasWhats(clienteId) {
+  const f = window._filaNf, cl = f.clientes.find(c => c.id === clienteId);
+  try {
+    const arquivos = await prepararArquivosNf(cl);
+    baixarBlobsNf(arquivos);
+    whatsGuias(cl.telefone, mensagemWhatsNf(cl));
+    delete f.falhou[clienteId];
+    marcarEnviadaNf(clienteId);
+    renderFilaNotasWhats();
+  } catch (x) { toast('Não consegui: ' + x.message, 'error'); }
+}
+function desfazerEnviadaNf(clienteId) {
+  const f = window._filaNf;
+  f.enviados.delete(clienteId);
+  localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...f.enviados]));
+  renderFilaNotasWhats();
+}
+
 async function extrairTextoPDF(file) {
   const buf = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
@@ -7367,6 +7508,7 @@ async function renderNfseEmitir() {
       <button class="btn btn-sm btn-navy" style="margin-left:auto" onclick="preencherEnderecosCnpjNfse()"><i class="ti ti-map-pin"></i> Preencher pelo CNPJ</button>
     </div></div>` : ''; })()}
     ${(NFSE_PRODUCAO_LIBERADA && conferidas.length) || conta('emitida') ? `<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      ${conta('emitida') ? `<button class="btn btn-success" onclick="abrirFilaNotasWhats()" title="Fila: baixa o PDF da nota e a declaração do Simples do próximo cliente e abre o WhatsApp dele com a mensagem pronta. Você arrasta os arquivos e aperta Enter."><i class="ti ti-brand-whatsapp"></i> Enviar notas pelo WhatsApp</button>` : ''}
       ${conta('emitida') ? `<button class="btn" onclick="completarTodasNfse()" title="Gera o PDF de cada nota emitida, guarda na pasta do cliente, lança o valor na tarefa e gera a declaração do Simples (sem repetir o que já existe)"><i class="ti ti-folders"></i> Completar pasta das ${conta('emitida')} emitidas</button>` : ''}
       ${NFSE_PRODUCAO_LIBERADA && conferidas.length ? `<button class="btn btn-success" onclick="emitirLoteNfse()"><i class="ti ti-send"></i> Emitir as ${conferidas.length} conferidas (R$ ${valorNF(total(conferidas))})</button>` : ''}
     </div>` : ''}

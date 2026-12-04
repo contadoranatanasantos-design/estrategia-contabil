@@ -98,7 +98,8 @@ function montarInfDps(d) {
 
   const serv =
     grupo('locPrest', tag('cLocPrestacao', d.cLocEmi)) +   // regra dela: local = município do prestador
-    grupo('cServ', tag('cTribNac', s.cTribNac) + tag('cTribMun', s.cTribMun) + tag('xDescServ', desc) + tag('cNBS', s.cNBS));
+    // Ordem do XSD v1.01 (produção restrita 24/11/2026): cTribNac, cTribMun, cNBS, cIntContrib, xDescServ.
+    grupo('cServ', tag('cTribNac', s.cTribNac) + tag('cTribMun', s.cTribMun) + tag('cNBS', s.cNBS) + tag('xDescServ', desc));
 
   const valores =
     grupo('vServPrest', tag('vServ', dinheiro(d.valor))) +
@@ -110,8 +111,11 @@ function montarInfDps(d) {
   const corpo =
     tag('tpAmb', d.tpAmb) + tag('dhEmi', dhEmi) + tag('verAplic', VER_APLIC) +
     tag('serie', String(d.serie)) + tag('nDPS', String(d.nDPS)) + tag('dCompet', data) +
-    tag('tpEmit', '1') + tag('cLocEmi', d.cLocEmi) +
-    grupo('prest', prest) + grupo('toma', toma) + grupo('serv', serv) + grupo('valores', valores);
+    // XSD v1.01 (produção restrita 24/11/2026, leiaute com grupos IBSCBS):
+    //   finNFSe obrigatório depois de tpEmit (0 = NFS-e regular);
+    //   indDest obrigatório depois de toma (0 = o destinatário é o próprio tomador).
+    tag('tpEmit', '1') + tag('finNFSe', '0') + tag('cLocEmi', d.cLocEmi) +
+    grupo('prest', prest) + grupo('toma', toma) + tag('indDest', '0') + grupo('serv', serv) + grupo('valores', valores);
   return { id: idDps(d), corpo, dhEmi, dCompet: data };
 }
 
@@ -143,12 +147,23 @@ function assinarDps(info, chave) {
 
 // ---------- Certificado A1 (.pfx) ----------
 function lerPfx(buffer, senha) {
-  let p12;
+  let p12, asn1;
   try {
-    const asn1 = forge.asn1.fromDer(forge.util.createBuffer(buffer.toString('binary')));
-    p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, senha || '');
+    asn1 = forge.asn1.fromDer(forge.util.createBuffer(buffer.toString('binary')));
   } catch (e) {
-    throw new ErroNfse('Não consegui abrir o certificado A1: a senha guardada no sistema pode estar errada ou o arquivo não é um .pfx válido.');
+    throw new ErroNfse(`O arquivo guardado não é um certificado .pfx válido (${buffer.length} bytes). Anexe o arquivo do certificado de novo.`);
+  }
+  // Tenta a senha como foi guardada e, se não abrir, sem espaços no começo/fim (comum quando a senha é colada).
+  const tentativas = [...new Set([senha || '', String(senha || '').trim()])];
+  let ultimoErro;
+  for (const s of tentativas) {
+    try { p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, s); break; } catch (e) { ultimoErro = e; }
+  }
+  if (!p12) {
+    const msg = String(ultimoErro && ultimoErro.message || ultimoErro);
+    if (!senha) throw new ErroNfse('Este certificado está SEM SENHA guardada no sistema. Abra a tela Certificado Digital (ou o Perfil do cliente), clique no certificado e preencha a senha.');
+    if (/password|MAC/i.test(msg)) throw new ErroNfse('A senha guardada no sistema NÃO abre este certificado. Confira a senha na tela Certificado Digital (ou no Perfil do cliente) e salve de novo.');
+    throw new ErroNfse(`Não consegui ler este certificado A1 (${msg}).`);
   }
   const keys = [].concat(...[forge.pki.oids.pkcs8ShroudedKeyBag, forge.pki.oids.keyBag].map(t => p12.getBags({ bagType: t })[t] || []));
   const certs = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || [];

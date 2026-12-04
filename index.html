@@ -6699,7 +6699,8 @@ function renderPrints() {
     <div class="metric"><div class="metric-label">Enviaram em ${meses[mesSel]}</div><div class="metric-value">${enviaram.length}</div>${window._prints.nfseOk ? `<div class="metric-sub">${todosEnvios.length - paraConferir.length} conferido(s) · <strong style="color:${paraConferir.length ? '#B45309' : '#059669'}">${paraConferir.length} falta(m) conferir</strong></div>` : ''}</div>
     <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Faltam enviar</div><div class="metric-value">${faltam.length}</div><div class="metric-sub">têm link e não mandaram</div></div>
     <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Notas já emitidas</div><div class="metric-value">${emitidas.length}</div><div class="metric-sub">de ${enviaram.length} que enviaram</div></div>`;
-  const filtros = [['todos', 'Todos', lista.length], ['enviaram', 'Enviaram', enviaram.length], ['faltam', 'Faltam enviar', faltam.length], ['pendentes', 'Falta emitir a nota', enviaram.length - emitidas.length], ['semlink', 'Sem link', semLink.length]];
+  const faltaConferir = window._prints.nfseOk ? enviaram.filter(cl => enviosPor[cl.id].some(confPrintPendente)) : [];
+  const filtros = [['todos', 'Todos', lista.length], ['enviaram', 'Enviaram', enviaram.length], ...(window._prints.nfseOk ? [['faltaconferir', 'Enviaram e falta conferir', faltaConferir.length]] : []), ['faltam', 'Faltam enviar', faltam.length], ['pendentes', 'Falta emitir a nota', enviaram.length - emitidas.length], ['semlink', 'Sem link', semLink.length]];
   document.getElementById('prints-filtros').innerHTML = (window._prints.nfseOk
     ? `<button class="btn btn-sm ${filtroPrints === 'conferir' ? 'btn-navy' : ''}" style="${filtroPrints !== 'conferir' && paraConferir.length ? 'background:#16A34A;color:#fff;border-color:#16A34A' : ''}" onclick="filtroPrints='conferir';renderPrints()"><i class="ti ti-checks"></i> Conferir valores (${paraConferir.length})</button>` : '') +
     filtros.map(([id, rot, n]) =>
@@ -6710,6 +6711,7 @@ function renderPrints() {
     if (busca && !(cl.razao_social || '').toLowerCase().includes(busca)) return false;
     const env = enviosPor[cl.id];
     if (filtroPrints === 'enviaram') return !!env;
+    if (filtroPrints === 'faltaconferir') return env && env.some(confPrintPendente);
     if (filtroPrints === 'faltam') return linkPor[cl.id] && !env;
     if (filtroPrints === 'pendentes') return env && env.some(e => e.status !== 'emitida');
     if (filtroPrints === 'semlink') return !linkPor[cl.id];
@@ -7206,7 +7208,10 @@ async function renderNfseEmitir() {
       <span><strong>${sem.length} cliente(s) sem endereço no cadastro:</strong> a declaração do Simples dessas notas não é gerada. <span style="color:#6B7280">${sem.slice(0, 6).map(cl => escaparTexto(cl.razao_social)).join(', ')}${sem.length > 6 ? '...' : ''}</span></span>
       <button class="btn btn-sm btn-navy" style="margin-left:auto" onclick="preencherEnderecosCnpjNfse()"><i class="ti ti-map-pin"></i> Preencher pelo CNPJ</button>
     </div></div>` : ''; })()}
-    ${NFSE_PRODUCAO_LIBERADA && conferidas.length ? `<div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="btn btn-success" onclick="emitirLoteNfse()"><i class="ti ti-send"></i> Emitir as ${conferidas.length} conferidas (R$ ${valorNF(total(conferidas))})</button></div>` : ''}
+    ${(NFSE_PRODUCAO_LIBERADA && conferidas.length) || conta('emitida') ? `<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      ${conta('emitida') ? `<button class="btn" onclick="completarTodasNfse()" title="Gera o PDF de cada nota emitida, guarda na pasta do cliente, lança o valor na tarefa e gera a declaração do Simples (sem repetir o que já existe)"><i class="ti ti-folders"></i> Completar pasta das ${conta('emitida')} emitidas</button>` : ''}
+      ${NFSE_PRODUCAO_LIBERADA && conferidas.length ? `<button class="btn btn-success" onclick="emitirLoteNfse()"><i class="ti ti-send"></i> Emitir as ${conferidas.length} conferidas (R$ ${valorNF(total(conferidas))})</button>` : ''}
+    </div>` : ''}
     ${emissoes.length ? emissoes.map(e => cartaoNotaNfse(e)).join('') : `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-inbox"></i>Nenhum print de ${meses[mesSel]} pronto para virar nota.<br>Os prints chegam pelo link do cliente (tela Prints de Comissão).</div></div></div>`}`;
 }
 
@@ -7417,7 +7422,7 @@ async function testarNotaNfse(id) {
     caixa.innerHTML = `<div style="margin-top:8px;background:#DCFCE7;color:#166534;border-radius:8px;padding:8px 12px;font-size:13px">
       <strong>Passou no teste!</strong> A Receita aceitou a nota no ambiente de testes (nº ${escaparTexto(r.numero || '?')}, sem valor fiscal).
       ${r.alertas && r.alertas.length ? `<div>Avisos: ${escaparTexto(JSON.stringify(r.alertas))}</div>` : ''}
-      ${r.pdf_b64 ? `<button class="btn btn-sm" style="margin-left:8px" onclick="abrirPdfBase64(window._nfseUltimoTeste.pdf_b64)"><i class="ti ti-file-type-pdf"></i> Ver PDF de teste</button>` : '<div>O PDF de teste não veio; isso não impede a emissão.</div>'}
+      ${r.pdf_b64 ? `<button class="btn btn-sm" style="margin-left:8px" onclick="abrirPdfBase64(window._nfseUltimoTeste.pdf_b64)"><i class="ti ti-file-type-pdf"></i> Ver PDF de teste</button>` : '<div>No teste a Receita não manda mais o PDF (ela desligou esse serviço em 03/08/2026). Nas notas de verdade o sistema monta o PDF sozinho.</div>'}
     </div>`;
   } else {
     caixa.innerHTML = `<div style="margin-top:8px;background:#FEE2E2;color:#991B1B;border-radius:8px;padding:8px 12px;font-size:12.5px">
@@ -7460,18 +7465,352 @@ async function emitirLoteNfse() {
   alert(`Pronto: ${ok} emitida(s)${falhas ? `, ${falhas} com erro (veja a mensagem em vermelho em cada uma)` : ''}.`);
 }
 
+// ===================== DANFSe gerado pelo próprio sistema =====================
+// A Receita DESLIGOU a API de PDF do ADN em 03/08/2026 (página oficial "Atualizações e Implantações":
+// "Desativação da API do DANFSe do ADN (versão 1.0)"). A NT SE/CGNFS-e nº 008 v1.02 (14/07/2026) diz que ela
+// "servirá de base para a geração do DANFSe por meios de softwares de emissão de NFS-e, ERPs e sistemas fiscais".
+// Então o PDF é montado aqui, a partir do XML da NFS-e que a Receita devolveu na emissão (coluna xml_nfse),
+// seguindo o leiaute do Anexo I da NT 008. Só imprime o que está no XML (item 2.1); campo vazio = "-" (nota 12).
+const JSPDF_URL = 'https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js';
+const JSPDF_SRI = 'sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3';
+const QRGEN_URL = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
+const QRGEN_SRI = 'sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k';
+function carregarScriptSri(url, sri, pronto) {
+  if (pronto()) return Promise.resolve();
+  return new Promise((ok, erro) => {
+    const s = document.createElement('script');
+    s.src = url; s.integrity = sri; s.crossOrigin = 'anonymous';
+    s.onload = ok; s.onerror = () => erro(new Error('não consegui carregar o gerador de PDF (verifique a internet)'));
+    document.head.appendChild(s);
+  });
+}
+const carregarGeradorDanfse = () => Promise.all([
+  carregarScriptSri(JSPDF_URL, JSPDF_SRI, () => !!window.jspdf?.jsPDF),
+  carregarScriptSri(QRGEN_URL, QRGEN_SRI, () => typeof window.qrcode === 'function')
+]);
+
+// Logo oficial da NFS-e (gov.br/nfse > Biblioteca > Logos da NFS-e > "Logo - NFS-e - Horizontal.png"), reduzido.
+const DANFSE_LOGO = 'data:image/jpeg;base64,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';
+
+const DANFSE_UF = { 11: 'RO', 12: 'AC', 13: 'AM', 14: 'RR', 15: 'PA', 16: 'AP', 17: 'TO', 21: 'MA', 22: 'PI', 23: 'CE', 24: 'RN', 25: 'PB', 26: 'PE', 27: 'AL', 28: 'SE', 29: 'BA', 31: 'MG', 32: 'ES', 33: 'RJ', 35: 'SP', 41: 'PR', 42: 'SC', 43: 'RS', 50: 'MS', 51: 'MT', 52: 'GO', 53: 'DF' };
+// Descrições das opções do leiaute (Anexo I do leiaute da DPS/NFS-e).
+const DANFSE_TXT = {
+  tpEmit: { 1: 'Prestador', 2: 'Tomador', 3: 'Intermediário' },
+  cStat: { 100: 'NFS-e Gerada', 101: 'NFS-e de Substituição Gerada', 102: 'NFS-e de Decisão Judicial', 103: 'NFS-e Avulsa' },
+  finNFSe: { 0: 'NFS-e regular', 1: 'NFS-e de crédito', 2: 'NFS-e de débito' },
+  ambGer: { 1: 'Prefeitura', 2: 'Sistema Nacional da NFS-e' },
+  tpAmb: { 1: 'Produção', 2: 'Homologação' },
+  opSimpNac: { 1: 'Não Optante', 2: 'Optante - Microempreendedor Individual (MEI)', 3: 'Optante - Microempresa ou Empresa de Pequeno Porte (ME/EPP)' },
+  regApTribSN: { 1: 'Regime de apuração dos tributos federais e municipal pelo Simples Nacional', 2: 'Regime de apuração dos tributos federais pelo SN e o ISSQN pela NFS-e conforme respectiva legislação municipal do tributo', 3: 'Regime de apuração dos tributos federais e municipal pela NFS-e conforme respectivas legislações federal e municipal de cada tributo' },
+  regEspTrib: { 0: 'Nenhum', 1: 'Ato Cooperado (Cooperativa)', 2: 'Estimativa', 3: 'Microempresa Municipal', 4: 'Notário ou Registrador', 5: 'Profissional Autônomo', 6: 'Sociedade de Profissionais', 9: 'Outros' },
+  tribISSQN: { 1: 'Operação Tributável', 2: 'Imunidade', 3: 'Exportação de Serviço', 4: 'Não Incidência' },
+  tpImunidade: { 0: 'Imunidade (tipo não informado)', 1: 'Patrimônio, renda ou serviços, uns dos outros', 2: 'Templos de qualquer culto', 3: 'Patrimônio, renda ou serviços dos partidos políticos...', 4: 'Livros, jornais, periódicos e o papel...', 5: 'Fonogramas e videofonogramas musicais...' },
+  tpSusp: { 1: 'Exigibilidade Suspensa por Decisão Judicial', 2: 'Exigibilidade Suspensa por Processo Administrativo' },
+  tpBM: { 1: 'Isenção', 2: 'Redução da BC em percentual', 3: 'Redução da BC em valor', 4: 'Alíquota diferenciada' },
+  tpRetISSQN: { 1: 'Não Retido', 2: 'Retido pelo Tomador', 3: 'Retido pelo Intermediário' }
+};
+
+// Lê o XML: f('DPS/infDPS/prest/CNPJ') a partir de infNFSe (ignora namespace).
+function danfseLeitor(xml) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('O XML da nota está ilegível.');
+  const inf = doc.getElementsByTagNameNS('*', 'infNFSe')[0];
+  if (!inf) throw new Error('O XML guardado não é de uma NFS-e (não tem infNFSe).');
+  const filho = (el, nome) => el && [...el.children].find(c => c.localName === nome);
+  const no = (caminho, base = inf) => caminho.split('/').reduce((el, n) => filho(el, n), base);
+  const f = (caminho, base) => { const el = no(caminho, base); return el ? el.textContent.trim() : ''; };
+  return { inf, no, f };
+}
+
+const danfseNum = v => v === '' || v == null || isNaN(Number(v)) ? '' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const danfseRS = v => danfseNum(v) ? 'R$ ' + danfseNum(v) : '';
+const danfsePct = v => danfseNum(v) ? danfseNum(v) + '%' : '';
+const danfseData = v => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || ''); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
+const danfseDataHora = v => { const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})/.exec(v || ''); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}` : ''; };
+function danfseDoc(cnpj, cpf, nif) {
+  const d = String(cnpj || '').replace(/\D/g, ''), p = String(cpf || '').replace(/\D/g, '');
+  if (d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
+  if (p.length === 11) return p.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+  return nif || '';
+}
+const danfseCep = v => { const d = String(v || '').replace(/\D/g, ''); return d.length === 8 ? d.replace(/^(\d{2})(\d{3})(\d{3})$/, '$1.$2-$3') : (v || ''); };
+const danfseJunta = (lista, sep = ', ') => lista.map(x => String(x || '').trim()).filter(Boolean).join(sep);
+
+// Nome dos municípios pelo código IBGE (a NT manda imprimir o nome, não o código). Usa a API pública do IBGE.
+const _danfseMunCache = {};
+async function danfseNomeMunicipio(cod) {
+  cod = String(cod || '').replace(/\D/g, '');
+  if (cod.length !== 7) return '';
+  if (_danfseMunCache[cod] !== undefined) return _danfseMunCache[cod];
+  try {
+    const r = await fetch(`https://servicodados.ibge.gov.br/api/v1/localidades/municipios/${cod}`);
+    const j = r.ok ? await r.json() : null;
+    _danfseMunCache[cod] = (j && j.nome) || '';
+  } catch (e) { _danfseMunCache[cod] = ''; }
+  return _danfseMunCache[cod];
+}
+const danfseUfDe = cod => DANFSE_UF[String(cod || '').slice(0, 2)] || '';
+
+// Pessoa (prestador / tomador / destinatário / intermediário) no formato que o DANFSe imprime.
+async function danfsePessoa(L, base, emit) {
+  if (!base && !emit) return null;
+  const g = c => L.f(c, base) || (emit ? L.f(c, emit) : '');
+  const endNac = L.no('end/endNac', base), endExt = L.no('end/endExt', base), endE = emit ? L.no('enderNac', emit) : null;
+  const cMun = (endNac && L.f('cMun', endNac)) || (endE && L.f('cMun', endE)) || '';
+  const cep = (endNac && L.f('CEP', endNac)) || (endE && L.f('CEP', endE)) || '';
+  const end = L.no('end', base) ? L.no('end', base) : endE;
+  let municipio = '', ibgeCep = '';
+  if (endExt) { municipio = L.f('xCidade', endExt) + ' / ' + L.f('cPais', endExt); ibgeCep = L.f('cEndPost', endExt); }
+  else if (cMun) {
+    const nome = (emit && endE && cMun === L.f('cMun', endE) && L.f('cLocEmi', L.no('DPS/infDPS')) === cMun && L.f('xLocEmi')) || await danfseNomeMunicipio(cMun);
+    municipio = danfseJunta([nome || cMun, (endE && cMun === L.f('cMun', endE) && L.f('UF', endE)) || danfseUfDe(cMun)], ' / ');
+    ibgeCep = danfseJunta([cMun, danfseCep(cep)], ' / ');
+  }
+  return {
+    doc: danfseDoc(g('CNPJ'), g('CPF'), g('NIF')), im: g('IM'), fone: g('fone'), nome: g('xNome'), email: g('email'),
+    municipio, ibgeCep,
+    endereco: end ? danfseJunta([L.f('xLgr', end), L.f('nro', end), L.f('xCpl', end), L.f('xBairro', end)]) : ''
+  };
+}
+
+async function gerarDanfsePdf(xml) {
+  await carregarGeradorDanfse();
+  const L = danfseLeitor(xml), f = L.f;
+  const dps = L.no('DPS/infDPS');
+  const fd = c => L.f(c, dps);
+  const chave = (L.inf.getAttribute('Id') || '').replace(/^NFS/, '');
+  const tpAmb = fd('tpAmb');
+  const ibs = L.no('IBSCBS'), ibsDps = L.no('IBSCBS', dps);
+  const fi = c => ibs ? L.f(c, ibs) : '';
+
+  const prest = await danfsePessoa(L, L.no('prest', dps), fd('tpEmit') === '1' || !fd('tpEmit') ? L.no('emit') : null);
+  const toma = await danfsePessoa(L, L.no('toma', dps));
+  const dest = ibsDps && L.no('dest', ibsDps) ? await danfsePessoa(L, L.no('dest', ibsDps)) : null;
+  const interm = L.no('interm', dps) ? await danfsePessoa(L, L.no('interm', dps)) : null;
+  const ufEmi = (L.no('emit/enderNac') && f('emit/enderNac/UF')) || danfseUfDe(fd('cLocEmi'));
+
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+  const X0 = 3, LARG = 204, COL = [3, 54.1, 105.1, 156.2], FIM_COL = 207;
+  const CINZA = 242; // cinza claro, ~5%
+  const fonte = (tam, negrito, cor) => { pdf.setFont('helvetica', negrito ? 'bold' : 'normal'); pdf.setFontSize(tam); pdf.setTextColor(...(cor || [0, 0, 0])); };
+  const cabe = (txt, larg) => { txt = String(txt); if (pdf.getTextWidth(txt) <= larg) return txt; while (txt.length > 1 && pdf.getTextWidth(txt + '...') > larg) txt = txt.slice(0, -1); return txt + '...'; };
+  const linhaH = y => { pdf.setLineWidth(0.18); pdf.line(X0, y, FIM_COL, y); };
+  const sombra = (x, y, w, h) => { pdf.setFillColor(CINZA, CINZA, CINZA); pdf.rect(x, y, w, h, 'F'); };
+  const val = v => (v === '' || v == null) ? '-' : String(v);
+  // Célula: rótulo em cima (6pt negrito, Primeira Maiúscula) e conteúdo embaixo (7pt).
+  function celula(col, y, span, rotulo, valor, op = {}) {
+    const x = COL[col] + 1, w = (col + span >= 4 ? FIM_COL : COL[col + span]) - COL[col] - 2;
+    if (op.sombra) sombra(COL[col] + 0.2, y + 0.2, (col + span >= 4 ? FIM_COL : COL[col + span]) - COL[col] - 0.4, (op.h || 6.3) - 0.4);
+    if (rotulo) { fonte(op.rotuloTam || 6, true); pdf.text(cabe(rotulo, w), x, y + 2.6); }
+    if (valor !== undefined) { fonte(op.valorTam || 7, op.valorNegrito); pdf.text(cabe(val(valor), w), x, y + (rotulo ? 5.4 : 3.6)); }
+  }
+  function tituloBloco(y, titulo, h = 6.3) { sombra(COL[0] + 0.2, y + 0.2, COL[1] - COL[0] - 0.4, h - 0.4); fonte(7, true); pdf.text(cabe(titulo.toUpperCase(), 49), COL[0] + 1, y + 3.6); }
+  // Bloco que só diz uma frase (notas 2, 3 e 4 da NT): altura mínima 0,32 cm.
+  function blocoFrase(y, frase) { fonte(7, true); pdf.text(frase, X0 + 1, y + 3); linhaH(y + 4.4); return y + 4.4; }
+
+  // ---------- CABEÇALHO ----------
+  let y = 3;
+  sombra(X0, y, LARG, 11.6);
+  try { pdf.addImage(DANFSE_LOGO, 'JPEG', 4.9, 4.4, 40, 8.1); } catch (e) { fonte(12, true); pdf.text('NFS-e', 6, 10); }
+  fonte(9, true);
+  pdf.text('DANFSe v2.0', 105, y + 4, { align: 'center' });
+  pdf.text('Documento Auxiliar da NFS-e', 105, y + 7.6, { align: 'center' });
+  if (tpAmb === '2') { fonte(9, true, [220, 0, 0]); pdf.text('NFS-e SEM VALIDADE JURÍDICA', 105, y + 10.9, { align: 'center' }); }
+  const cTribNac = fd('serv/cServ/cTribNac');
+  if (!/^99/.test(cTribNac)) { fonte(8, false); pdf.text(cabe('Município: ' + danfseJunta([f('xLocEmi'), ufEmi], ' / '), 49), COL[3] + 0.5, y + 3.4); }
+  fonte(6, false);
+  pdf.text(cabe('Ambiente Gerador: ' + val(DANFSE_TXT.ambGer[f('ambGer')] || f('ambGer')), 49), COL[3] + 0.5, y + 7.2);
+  pdf.text(cabe('Tipo de Ambiente: ' + val(DANFSE_TXT.tpAmb[tpAmb] || tpAmb), 49), COL[3] + 0.5, y + 9.7);
+  y += 11.6; linhaH(y);
+
+  // ---------- DADOS DA NFS-e (rótulos 7pt caixa alta) + QR Code ----------
+  const op7 = { rotuloTam: 7, h: 6.9 };
+  celula(0, y, 3, 'CHAVE DE ACESSO DA NFS-E', chave, op7); y += 7.7;
+  celula(0, y, 1, 'NÚMERO DA NFS-E', f('nNFSe'), op7); celula(1, y, 1, 'COMPETÊNCIA DA NFS-E', danfseData(fd('dCompet')), op7); celula(2, y, 1, 'DATA E HORA DA EMISSÃO DA NFS-E', danfseDataHora(f('dhProc')), op7); y += 6.9;
+  celula(0, y, 1, 'NÚMERO DA DPS', fd('nDPS'), op7); celula(1, y, 1, 'SÉRIE DA DPS', fd('serie'), op7); celula(2, y, 1, 'DATA E HORA DA EMISSÃO DA DPS', danfseDataHora(fd('dhEmi')), op7); y += 6.9;
+  celula(0, y, 1, 'EMITENTE DA NFS-E', DANFSE_TXT.tpEmit[fd('tpEmit')] || fd('tpEmit'), { ...op7, sombra: true });
+  celula(1, y, 1, 'SITUAÇÃO DA NFS-E', DANFSE_TXT.cStat[f('cStat')] || f('cStat'), op7);
+  celula(2, y, 1, 'FINALIDADE', ibsDps ? (DANFSE_TXT.finNFSe[L.f('finNFSe', ibsDps)] || L.f('finNFSe', ibsDps)) : (fd('finNFSe') ? (DANFSE_TXT.finNFSe[fd('finNFSe')] || fd('finNFSe')) : ''), op7);
+  // QR Code: https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave= + chave (item 2.4.3), mínimo 1,52 x 1,52 cm em X 17,48 / Y 1,67.
+  const qr = window.qrcode(0, 'M'); qr.addData('https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=' + chave); qr.make();
+  const n = qr.getModuleCount(), lado = 17, passo = lado / n, qx = 174.8 - 0.8, qy = 16.4;
+  pdf.setFillColor(0, 0, 0);
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) pdf.rect(qx + c * passo, qy + r * passo, passo + 0.02, passo + 0.02, 'F');
+  fonte(6, false);
+  pdf.text(['A autenticidade desta NFS-e pode ser verificada', 'pela leitura deste código QR ou pela consulta da', 'chave de acesso no portal nacional da NFS-e'], COL[3] + 1.5, 36.2);
+  y += 6.9; linhaH(y);
+
+  // ---------- PRESTADOR / TOMADOR / DESTINATÁRIO / INTERMEDIÁRIO ----------
+  function blocoPessoa(titulo, p, comIM, extra) {
+    tituloBloco(y, titulo);
+    celula(1, y, 1, 'CNPJ / CPF / NIF', p.doc);
+    if (comIM) celula(2, y, 1, 'Indicador Municipal (Inscrição)', p.im);
+    celula(3, y, 1, 'Telefone', p.fone); y += 6.3;
+    celula(0, y, 2, 'Nome / Nome Empresarial', p.nome); celula(2, y, 1, 'Município / Sigla UF', p.municipio); celula(3, y, 1, 'Código IBGE / CEP', p.ibgeCep); y += 6.3;
+    celula(0, y, 2, 'Endereço', p.endereco); celula(2, y, 2, 'E-mail', p.email); y += 6.3;
+    if (extra) { extra(); y += 6.3; }
+    linhaH(y);
+  }
+  blocoPessoa('Prestador / Fornecedor', prest || {}, true, () => {
+    celula(0, y, 1, 'Simples Nacional na Data de Competência', DANFSE_TXT.opSimpNac[fd('prest/regTrib/opSimpNac')] || fd('prest/regTrib/opSimpNac'));
+    celula(1, y, 3, 'Regime de Apuração Tributária pelo SN', DANFSE_TXT.regApTribSN[fd('prest/regTrib/regApTribSN')] || fd('prest/regTrib/regApTribSN'));
+  });
+  if (toma) blocoPessoa('Tomador / Adquirente', toma, true);
+  else y = blocoFrase(y, 'TOMADOR/ADQUIRENTE DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e');
+  if (dest) blocoPessoa('Destinatário da Operação', dest, false);
+  else if ((ibsDps ? L.f('indDest', ibsDps) : '') === '0' || fd('indDest') === '0') y = blocoFrase(y, 'O DESTINATÁRIO É O PRÓPRIO TOMADOR/ADQUIRENTE DA OPERAÇÃO');
+  else y = blocoFrase(y, 'DESTINATÁRIO DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e');
+  if (interm) blocoPessoa('Intermediário da Operação', interm, true);
+  else y = blocoFrase(y, 'INTERMEDIÁRIO DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e');
+
+  // ---------- SERVIÇO PRESTADO ----------
+  tituloBloco(y, 'Serviço Prestado');
+  const cTribMun = fd('serv/cServ/cTribMun'), cNBS = fd('serv/cServ/cNBS');
+  celula(1, y, 1, 'Código de Tributação Nacional / Municipal', danfseJunta([cTribNac.replace(/^(\d{2})(\d{2})(\d{2})$/, '$1.$2.$3'), cTribMun], ' / '));
+  celula(2, y, 1, 'Código da NBS', cNBS.replace(/^(\d)(\d{4})(\d{2})(\d{2})$/, '$1.$2.$3.$4'));
+  const cLocPrest = fd('serv/locPrest/cLocPrestacao');
+  celula(3, y, 1, 'Local da Prestação / Sigla UF / País', cLocPrest ? danfseJunta([f('xLocPrestacao'), danfseUfDe(cLocPrest), 'BR'], ' / ') : danfseJunta([f('xLocPrestacao'), fd('serv/locPrest/cPaisPrestacao')], ' / '));
+  y += 6.3;
+  fonte(7, false);
+  pdf.text(cabe(f('xTribMun') || f('xTribNac') || '-', LARG - 2), X0 + 1, y + 2.6); y += 3.8;
+  fonte(6, true); pdf.text('Descrição do Serviço', X0 + 1, y + 2.4);
+  fonte(7, false);
+  const linhasDesc = pdf.splitTextToSize(fd('serv/cServ/xDescServ') || '-', LARG - 2).slice(0, 18);
+  pdf.text(linhasDesc, X0 + 1, y + 5.2, { lineHeightFactor: 1.2 });
+  y += Math.max(18, 5.2 + linhasDesc.length * 3) ; linhaH(y);
+
+  // ---------- TRIBUTAÇÃO MUNICIPAL (ISSQN) ----------
+  const tm = L.no('valores/trib/tribMun', dps), ftm = c => tm ? L.f(c, tm) : '';
+  if (!tm) y = blocoFrase(y, 'TRIBUTAÇÃO MUNICIPAL (ISSQN) - OPERAÇÃO NÃO SUJEITA AO ISSQN');
+  else {
+    tituloBloco(y, 'Tributação Municipal (ISSQN)');
+    celula(1, y, 1, 'Tipo de Tributação do ISSQN', DANFSE_TXT.tribISSQN[ftm('tribISSQN')] || ftm('tribISSQN'));
+    celula(2, y, 2, 'Município / Sigla UF / País da Incidência do ISSQN', f('xLocIncid') ? danfseJunta([f('xLocIncid'), danfseUfDe(f('cLocIncid')), ftm('cPaisResult') || 'BR'], ' / ') : '');
+    y += 6.3;
+    const regEsp = fd('prest/regTrib/regEspTrib');
+    const linha2 = [DANFSE_TXT.regEspTrib[regEsp] || regEsp, ftm('tpImunidade') ? (DANFSE_TXT.tpImunidade[ftm('tpImunidade')] || ftm('tpImunidade')) : '', DANFSE_TXT.tpSusp[ftm('exigSusp/tpSusp')] || ftm('exigSusp/tpSusp'), ftm('exigSusp/nProcesso')];
+    if (linha2.some(Boolean)) { // nota 5: linha some se não houver dado nenhum
+      celula(0, y, 1, 'Regime Especial de Tributação do ISSQN', linha2[0]); celula(1, y, 1, 'Tipo de Imunidade do ISSQN', linha2[1]);
+      celula(2, y, 1, 'Suspensão da Exigibilidade do ISSQN', linha2[2]); celula(3, y, 1, 'Número Processo Suspensão', linha2[3]); y += 6.3;
+    }
+    const vDR = fd('valores/vDedRed/vDR') || f('valores/vCalcDR');
+    const linha3 = [DANFSE_TXT.tpBM[f('valores/tpBM')] || f('valores/tpBM'), danfseRS(f('valores/vCalcBM') || ftm('BM/vRedBCBM')), danfseRS(vDR), danfseRS(fd('valores/vDescCondIncond/vDescIncond'))];
+    if (linha3.some(Boolean)) {
+      celula(0, y, 1, 'Benefício Municipal', linha3[0]); celula(1, y, 1, 'Cálculo do BM', linha3[1]);
+      celula(2, y, 1, 'Total Deduções/Reduções', linha3[2]); celula(3, y, 1, 'Desconto Incondicionado', linha3[3]); y += 6.3;
+    }
+    celula(0, y, 1, 'BC ISSQN', danfseRS(f('valores/vBC'))); celula(1, y, 1, 'Alíquota Aplicada', danfsePct(f('valores/pAliqAplic')));
+    celula(2, y, 1, 'Retenção do ISSQN', DANFSE_TXT.tpRetISSQN[ftm('tpRetISSQN')] || ftm('tpRetISSQN')); celula(3, y, 1, 'ISSQN Apurado', danfseRS(f('valores/vISSQN'))); y += 6.3;
+    linhaH(y);
+  }
+
+  // ---------- TRIBUTAÇÃO FEDERAL (EXCETO CBS) ----------
+  const tf = c => fd('valores/trib/tribFed/' + c);
+  const retPC = tf('piscofins/tpRetPisCofins') === '1';
+  tituloBloco(y, 'Tributação Federal (exceto CBS)');
+  celula(1, y, 1, 'IRRF', danfseRS(tf('vRetIRRF'))); celula(2, y, 1, 'Contribuição Previdenciária - Retida', danfseRS(tf('vRetCP')));
+  const somaRet = retPC ? [tf('vRetCSLL'), tf('piscofins/vPis'), tf('piscofins/vCofins')].reduce((s, v) => s + Number(v || 0), 0) : tf('vRetCSLL');
+  celula(3, y, 1, 'Contribuições Sociais - Retidas', danfseRS(somaRet)); y += 6.3;
+  if (Number(fd('dCompet').slice(0, 4)) <= 2026) { // nota 6: só para competência até 2026
+    celula(0, y, 1, 'PIS - Débito Apuração Própria', retPC ? danfseRS(0) : danfseRS(tf('piscofins/vPis')));
+    celula(1, y, 1, 'COFINS - Débito Apuração Própria', retPC ? danfseRS(0) : danfseRS(tf('piscofins/vCofins')));
+    celula(2, y, 2, 'Descrição Contrib. Sociais - Retidas', tf('piscofins/tpRetPisCofins')); y += 6.3;
+  }
+  linhaH(y);
+
+  // ---------- TRIBUTAÇÃO IBS / CBS ----------
+  tituloBloco(y, 'Tributação IBS / CBS');
+  const gIBSCBS = ibsDps ? L.no('valores/trib/gIBSCBS', ibsDps) : null;
+  celula(1, y, 1, 'CST / cClassTrib', gIBSCBS ? danfseJunta([L.f('CST', gIBSCBS), L.f('cClassTrib', gIBSCBS)], ' / ') : '');
+  celula(2, y, 2, 'Indicador de Operação / Código IBGE Incidência / Município Incidência / Sigla UF',
+    ibs ? danfseJunta([ibsDps ? L.f('cIndOp', ibsDps) : '', fi('cLocalidadeIncid'), fi('xLocalidadeIncid'), danfseUfDe(fi('cLocalidadeIncid'))], ' / ') : ''); y += 6.3;
+  let exclus = '';
+  if (ibs) exclus = danfseRS([fd('valores/vDescCondIncond/vDescIncond'), fi('valores/vCalcReeRepRes'), f('valores/vISSQN'), tf('piscofins/vPis'), tf('piscofins/vCofins')].reduce((s, v) => s + Number(v || 0), 0));
+  celula(0, y, 1, 'Exclusões e Reduções da Base de Cálculo', exclus);
+  celula(1, y, 1, 'Base de Cálculo Após Exclusões e Reduções', danfseRS(fi('valores/vBC')));
+  celula(2, y, 1, 'Red. Alíquota IBS / Red. Alíquota CBS', ibs ? danfseJunta([danfsePct(fi('valores/uf/pRedAliqUF')) || '-', danfsePct(fi('valores/mun/pRedAliqMun')) || '-', danfsePct(fi('valores/fed/pRedAliqCBS')) || '-'], ' / ') : '');
+  celula(3, y, 1, 'Alíquota - IBS UF / IBS Mun', ibs ? danfseJunta([danfsePct(fi('valores/uf/pIBSUF')) || '-', danfsePct(fi('valores/mun/pIBSMun')) || '-'], ' / ') : ''); y += 6.3;
+  celula(0, y, 1, 'Alíq. Efetiva Municipal - IBS', danfsePct(fi('valores/mun/pAliqEfetMun'))); celula(1, y, 1, 'Valor Apurado Municipal - IBS', danfseRS(fi('totCIBS/gIBS/gIBSMunTot/vIBSMun')));
+  celula(2, y, 1, 'Alíq. Efetiva Estadual - IBS', danfsePct(fi('valores/uf/pAliqEfetUF'))); celula(3, y, 1, 'Valor Apurado Estadual - IBS', danfseRS(fi('totCIBS/gIBS/gIBSUFTot/vIBSUF'))); y += 6.3;
+  celula(0, y, 1, 'Valor Total Apurado - IBS', danfseRS(fi('totCIBS/gIBS/vIBSTot'))); celula(1, y, 1, 'Alíquota - CBS', danfsePct(fi('valores/fed/pCBS')));
+  celula(2, y, 1, 'Alíquota Efetiva - CBS', danfsePct(fi('valores/fed/pAliqEfetCBS'))); celula(3, y, 1, 'Valor Total Apurado - CBS', danfseRS(fi('totCIBS/gCBS/vCBS'))); y += 6.3;
+  linhaH(y);
+
+  // ---------- VALOR TOTAL DA NFS-E ----------
+  const op67 = { h: 6.7 };
+  tituloBloco(y, 'Valor Total da NFS-e', 6.7);
+  celula(1, y, 1, 'VALOR DA OPERAÇÃO / SERVIÇO', danfseRS(fd('valores/vServPrest/vServ')), { ...op67, rotuloTam: 7 });
+  celula(2, y, 1, 'Desconto Incondicionado', danfseRS(fd('valores/vDescCondIncond/vDescIncond')), op67);
+  celula(3, y, 1, 'Desconto Condicionado', danfseRS(fd('valores/vDescCondIncond/vDescCond')), op67); y += 6.9;
+  celula(0, y, 1, 'Total das Retenções (ISSQN / Federais)', danfseRS(f('valores/vTotalRet')), op67);
+  celula(1, y, 1, 'VALOR LÍQUIDO DA NFS-E', danfseRS(f('valores/vLiq')), { ...op67, rotuloTam: 7 });
+  celula(2, y, 1, 'Total do IBS/CBS', ibs ? danfseRS(Number(fi('totCIBS/gIBS/vIBSTot') || 0) + Number(fi('totCIBS/gCBS/vCBS') || 0)) : '', op67);
+  celula(3, y, 1, 'VALOR LÍQUIDO DA NFS-E + IBS/CBS', danfseRS(fi('totCIBS/vTotNF')), { ...op67, rotuloTam: 7, sombra: true }); y += 6.9;
+  linhaH(y);
+
+  // ---------- INFORMAÇÕES COMPLEMENTARES (sem canhoto: o bloco vai até o fim da página, item 2.3.3) ----------
+  sombra(X0 + 0.2, y + 0.2, LARG - 0.4, 3.5);
+  fonte(7, true); pdf.text('INFORMAÇÕES COMPLEMENTARES', X0 + 1, y + 2.8); y += 3.9;
+  const partes = [];
+  const add = (rot, v) => { if (v) partes.push(rot + ' ' + v); };
+  add('Inf. Cont.:', fd('serv/infoCompl/xInfComp'));
+  add('NFS-e Subst.:', fd('subst/chSubstda'));
+  add('Doc. Ref.:', fd('serv/infoCompl/docRef'));
+  add('Cod. Obra:', fd('serv/obra/cObra'));
+  add('Insc. Imob.:', fd('serv/obra/inscImobFisc') || (ibsDps ? L.f('imovel/inscImobFisc', ibsDps) : ''));
+  add('Cod. Evt.:', fd('serv/atvEvento/idAtvEvt'));
+  add('Doc. Tec.:', fd('serv/infoCompl/idDocTec'));
+  add('Núm. Ped.:', fd('serv/infoCompl/xPed'));
+  const itens = L.no('serv/infoCompl/gItemPed', dps); if (itens) add('Item Ped.:', [...itens.children].map(c => c.textContent.trim()).join(', '));
+  add('Inf. A. T. Mun.:', f('xOutInf'));
+  // Totais aproximados dos tributos (Lei 12.741/2012) — nota 10; obrigatório.
+  const tt = c => fd('valores/trib/totTrib/' + c);
+  let totais;
+  if (tt('vTotTrib/vTotTribFed') || tt('vTotTrib/vTotTribEst') || tt('vTotTrib/vTotTribMun'))
+    totais = `Federais: ${danfseRS(tt('vTotTrib/vTotTribFed')) || '-'} ; Estaduais: ${danfseRS(tt('vTotTrib/vTotTribEst')) || '-'} ; Municipais: ${danfseRS(tt('vTotTrib/vTotTribMun')) || '-'}`;
+  else if (tt('pTotTrib/pTotTribFed') || tt('pTotTrib/pTotTribEst') || tt('pTotTrib/pTotTribMun'))
+    totais = `Federais: ${danfsePct(tt('pTotTrib/pTotTribFed')) || '-'} ; Estaduais: ${danfsePct(tt('pTotTrib/pTotTribEst')) || '-'} ; Municipais: ${danfsePct(tt('pTotTrib/pTotTribMun')) || '-'}`;
+  else if (tt('pTotTribSN')) totais = `Simples Nacional: ${danfsePct(tt('pTotTribSN'))}`;
+  else if (tt('indTotTrib') === '0') totais = 'Não informados (Decreto nº 8.264/2014)';
+  else totais = '-';
+  fonte(7, false);
+  let texto = partes.join(' | ');
+  let linhasInf = texto ? pdf.splitTextToSize(texto, LARG - 2) : [];
+  const maxLinhas = Math.floor((294 - y - 6) / 3);
+  if (linhasInf.length > maxLinhas) { linhasInf = linhasInf.slice(0, maxLinhas); linhasInf[maxLinhas - 1] = cabe(linhasInf[maxLinhas - 1] + '...', LARG - 2); }
+  linhasInf.push('Totais Aproximados dos Tributos cfe. Lei nº 12.741/2012: ' + totais);
+  pdf.text(linhasInf, X0 + 1, y + 2.8, { lineHeightFactor: 1.2 });
+
+  // Linhas verticais das colunas não são exigidas; borda da página com 1 ponto (item 2.2.3).
+  pdf.setLineWidth(0.35); pdf.rect(X0, 3, LARG, 291);
+  pdf.setProperties({ title: `NFS-e ${f('nNFSe')}`, subject: 'DANFSe', creator: 'Estratégia Contábil' });
+  return pdf.output('datauristring').split(',')[1];
+}
+
+// PDF de uma nota emitida: monta aqui a partir do XML guardado na emissão. Só se o XML faltar pergunta à ponte (Receita).
+async function pdfDanfseDaNota(id) {
+  const linha = await api(`nfse_emissoes?id=eq.${id}&select=xml_nfse`);
+  const xml = Array.isArray(linha) && linha[0] && linha[0].xml_nfse;
+  if (xml) return await gerarDanfsePdf(xml);
+  const r = await chamarPonteNfse({ acao: 'pdf', emissao_id: id });
+  if (r.ok) return r.pdf_b64;
+  throw new Error('o XML desta nota não ficou guardado no sistema e a Receita não entregou o PDF. Baixe pelo Portal Contribuinte da NFS-e.');
+}
+
 // Depois de emitida: o mesmo que a importação de notas faz (PDF na pasta, número/valor na tarefa,
 // declaração do Simples) e o print marcado como "Nota emitida".
-async function posEmissaoNfse(e, r) {
+async function posEmissaoNfse(e, r, silencioso) {
   const avisos = [];
   const cl = nfseClienteDe(e.cliente_id);
   const tom = window._nfse.tomadores.find(t => t.id === e.tomador_id) || {};
-  const hoje = new Date(), mesDoc = hoje.getMonth(), anoDoc = hoje.getFullYear();
+  // Pasta e declaração ficam no mês/dia em que a nota foi emitida (vale também para o "Completar pasta" feito depois).
+  const hoje = e.emitida_em ? new Date(e.emitida_em) : new Date(), mesDoc = hoje.getMonth(), anoDoc = hoje.getFullYear();
   const pasta = `${e.cliente_id}/${anoDoc}-${String(mesDoc + 1).padStart(2, '0')}`;
   const numero = String(r.numero || '').replace(/^0+/, '') || 'sem número';
   // 1) PDF na pasta de notas
-  let pdf = r.pdf_b64;
-  if (!pdf) { const de = await chamarPonteNfse({ acao: 'pdf', emissao_id: e.id }); pdf = de.ok ? de.pdf_b64 : null; }
+  let pdf = r.pdf_b64, motivoPdf = '';
+  if (!pdf) { try { pdf = await pdfDanfseDaNota(e.id); } catch (x) { motivoPdf = x.message; } }
   if (pdf) {
     try {
       const nome = `NF ${numero.padStart(2, '0')}.pdf`;
@@ -7484,7 +7823,7 @@ async function posEmissaoNfse(e, r) {
         await api('documentos', 'POST', { cliente_id: e.cliente_id, mes: mesDoc, ano: anoDoc, nome_arquivo: nome, tipo: 'nf', storage_path: caminho });
       }
     } catch (x) { avisos.push('o PDF não foi para a pasta (use o botão "PDF da nota")'); }
-  } else avisos.push('a Receita não entregou o PDF agora (use o botão "PDF da nota" mais tarde)');
+  } else avisos.push('o PDF não foi gerado (' + (motivoPdf || 'erro desconhecido') + ')');
   // 2) Número e valor na tarefa de emissão de nota
   try {
     const tarefas = await api('obrigacoes?precisa_nf=eq.true&select=id,prazo_final&order=prazo');
@@ -7509,7 +7848,24 @@ async function posEmissaoNfse(e, r) {
   } catch (x) { avisos.push('a declaração do Simples não foi gerada'); }
   // 4) Print marcado como "Nota emitida"
   if (e.envio_print_id) await api(`envios_print?id=eq.${e.envio_print_id}`, 'PATCH', { status: 'emitida' });
-  toast(`Nota nº ${numero} emitida${avisos.length ? ' — atenção: ' + avisos.join('; ') : ' e guardada na pasta'}.`, avisos.length ? 'error' : 'success');
+  if (!silencioso) toast(`Nota nº ${numero} emitida${avisos.length ? ' — atenção: ' + avisos.join('; ') : ' e guardada na pasta'}.`, avisos.length ? 'error' : 'success');
+  return avisos;
+}
+
+// Completa a pasta de TODAS as notas emitidas do mês (PDF, valor na tarefa, declaração). Não duplica nada.
+async function completarTodasNfse() {
+  const lista = window._nfse.emissoes.filter(e => e.situacao === 'emitida');
+  if (!lista.length || !confirm(`Completar a pasta das ${lista.length} nota(s) emitida(s)?\n\nO sistema gera o PDF de cada uma, guarda na pasta do cliente, lança o valor na tarefa e gera a declaração do Simples. O que já estiver lá não é repetido.`)) return;
+  const problemas = [];
+  for (const [i, e] of lista.entries()) {
+    toast(`Completando ${i + 1} de ${lista.length}...`);
+    try {
+      const av = await posEmissaoNfse(e, { numero: e.numero_nfse }, true);
+      if (av.length) problemas.push(`${nfseClienteDe(e.cliente_id).razao_social || '?'} (nº ${e.numero_nfse}): ${av.join('; ')}`);
+    } catch (x) { problemas.push(`${nfseClienteDe(e.cliente_id).razao_social || '?'}: ${x.message}`); }
+  }
+  renderNfseEmitir();
+  alert(`Pronto: ${lista.length - problemas.length} de ${lista.length} completas.${problemas.length ? '\n\nCom atenção:\n' + problemas.join('\n') : ''}`);
 }
 
 // Refaz o que fica depois da emissão (PDF na pasta, valor na tarefa, declaração do Simples). Não duplica o que já existe.
@@ -7551,10 +7907,9 @@ async function preencherEnderecosCnpjNfse() {
 }
 
 async function baixarPdfNfse(id) {
-  toast('Buscando o PDF na Receita...');
-  const r = await chamarPonteNfse({ acao: 'pdf', emissao_id: id });
-  if (r.ok) abrirPdfBase64(r.pdf_b64, `NF ${acharNotaNfse(id)?.numero_nfse || ''}.pdf`);
-  else toast(r.mensagem || 'Não consegui baixar o PDF.', 'error');
+  toast('Montando o PDF da nota...');
+  try { abrirPdfBase64(await pdfDanfseDaNota(id), `NF ${acharNotaNfse(id)?.numero_nfse || ''}.pdf`); }
+  catch (x) { toast('Não consegui gerar o PDF: ' + x.message, 'error'); }
 }
 
 function renderNfsePerfis() {

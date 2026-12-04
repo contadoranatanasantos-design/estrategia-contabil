@@ -73,6 +73,7 @@ function montarInfDps(d) {
   if (!/^\d{6}$/.test(s.cTribNac)) throw new ErroNfse('Código de tributação nacional inválido.');
   if (s.cTribMun && !/^\d{3}$/.test(s.cTribMun)) throw new ErroNfse('Código de tributação municipal inválido.');
   if (s.cNBS && !/^\d{9}$/.test(s.cNBS)) throw new ErroNfse('Código NBS inválido.');
+  const novo = d.leiaute === 'novo';
   const desc = limpo(s.descricao, 2000);
   if (!desc) throw new ErroNfse('A descrição do serviço está vazia.');
   const { dhEmi, data } = d.agora || agoraMaceio();
@@ -98,8 +99,11 @@ function montarInfDps(d) {
 
   const serv =
     grupo('locPrest', tag('cLocPrestacao', d.cLocEmi)) +   // regra dela: local = município do prestador
-    // Ordem do XSD v1.01 (produção restrita 24/11/2026): cTribNac, cTribMun, cNBS, cIntContrib, xDescServ.
-    grupo('cServ', tag('cTribNac', s.cTribNac) + tag('cTribMun', s.cTribMun) + tag('cNBS', s.cNBS) + tag('xDescServ', desc));
+    // Ordem do cServ muda conforme o leiaute (ver LEIAUTE_POR_AMBIENTE):
+    //   novo (produção restrita 24/11/2026): cTribNac, cTribMun, cNBS, cIntContrib, xDescServ
+    //   antigo (produção 09/02/2026):        cTribNac, cTribMun, xDescServ, cNBS, cIntContrib
+    grupo('cServ', tag('cTribNac', s.cTribNac) + tag('cTribMun', s.cTribMun) +
+      (novo ? tag('cNBS', s.cNBS) + tag('xDescServ', desc) : tag('xDescServ', desc) + tag('cNBS', s.cNBS)));
 
   const valores =
     grupo('vServPrest', tag('vServ', dinheiro(d.valor))) +
@@ -111,11 +115,12 @@ function montarInfDps(d) {
   const corpo =
     tag('tpAmb', d.tpAmb) + tag('dhEmi', dhEmi) + tag('verAplic', VER_APLIC) +
     tag('serie', String(d.serie)) + tag('nDPS', String(d.nDPS)) + tag('dCompet', data) +
-    // XSD v1.01 (produção restrita 24/11/2026, leiaute com grupos IBSCBS):
+    // Leiaute novo (produção restrita 24/11/2026, com grupos IBSCBS):
     //   finNFSe obrigatório depois de tpEmit (0 = NFS-e regular);
     //   indDest obrigatório depois de toma (0 = o destinatário é o próprio tomador).
-    tag('tpEmit', '1') + tag('finNFSe', '0') + tag('cLocEmi', d.cLocEmi) +
-    grupo('prest', prest) + grupo('toma', toma) + tag('indDest', '0') + grupo('serv', serv) + grupo('valores', valores);
+    // Leiaute antigo (produção 09/02/2026): esses dois campos NÃO existem.
+    tag('tpEmit', '1') + (novo ? tag('finNFSe', '0') : '') + tag('cLocEmi', d.cLocEmi) +
+    grupo('prest', prest) + grupo('toma', toma) + (novo ? tag('indDest', '0') : '') + grupo('serv', serv) + grupo('valores', valores);
   return { id: idDps(d), corpo, dhEmi, dCompet: data };
 }
 
@@ -317,11 +322,25 @@ async function carregarNota(token, emissaoId) {
 
 // Monta, assina e envia. Se a Receita pedir a inscrição municipal (E0116), reenvia uma vez com ela
 // (a DPS recusada não vira nota, então o mesmo número pode ser usado de novo).
+// Leiaute de cada ambiente, conferido nos esquemas oficiais em 03/12/2026 (gov.br/nfse > Documentação técnica):
+//   produção          = esquemas-xsd-v1.01-20260209 (sem finNFSe/indDest)
+//   produção restrita = esquemas-xsd-producao-restrita-20261124 (com finNFSe/indDest, "layout com grupos IBSCBS")
+// Se a Receita trocar o leiaute de um ambiente, a falha de esquema (E1235) faz o sistema tentar o outro leiaute
+// uma vez. Uma DPS recusada no esquema não vira nota, então reenviar com o mesmo número é seguro.
+const LEIAUTE_POR_AMBIENTE = { producao: 'antigo', restrita: 'novo' };
 async function montarEnviar(amb, dados, chave) {
-  let info = montarInfDps({ ...dados, enviarIM: false });
+  let leiaute = LEIAUTE_POR_AMBIENTE[amb] || 'novo';
+  let enviarIM = false;
+  let info = montarInfDps({ ...dados, enviarIM, leiaute });
   let res = await enviarDps(amb, assinarDps(info, chave), chave);
+  if (!res.ok && res.erros.some(x => x.codigo === 'E1235')) {
+    leiaute = leiaute === 'novo' ? 'antigo' : 'novo';
+    info = montarInfDps({ ...dados, enviarIM, leiaute });
+    res = await enviarDps(amb, assinarDps(info, chave), chave);
+  }
   if (!res.ok && res.erros.some(x => x.codigo === 'E0116') && dig(dados.prestador.im)) {
-    info = montarInfDps({ ...dados, enviarIM: true });
+    enviarIM = true;
+    info = montarInfDps({ ...dados, enviarIM, leiaute });
     res = await enviarDps(amb, assinarDps(info, chave), chave);
   }
   return { info, res };

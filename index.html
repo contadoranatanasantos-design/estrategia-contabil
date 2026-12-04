@@ -7884,8 +7884,9 @@ async function posEmissaoNfse(e, r, silencioso) {
       if (!(Array.isArray(ja) && ja.length)) await api('demanda_notas', 'POST', { cliente_id: e.cliente_id, obrigacao_id: tarefa.id, mes: mesDoc, ano: anoDoc, numero_nf: numero, valor_nf: e.valor });
     }
   } catch (x) { avisos.push('o valor não foi lançado na tarefa'); }
-  // 3) Declaração do Simples (igual à importação)
+  // 3) Declaração do Simples (igual à importação). Sem endereço no cadastro: completa com o endereço da própria nota.
   try {
+    if (!cadastroTemEndereco(cl) && cl.id) await completarEnderecoCliente(cl, await enderecoDaNotaDoCliente(cl.id)).catch(() => false);
     if (cadastroTemEndereco(cl)) {
       const nomeDecl = `DECLARAÇÃO NF ${numero}.docx`;
       if (!(await documentoJaExiste(e.cliente_id, 'nf', null, nomeDecl, mesDoc, anoDoc))) {
@@ -7928,6 +7929,33 @@ async function completarNotaNfse(id) {
   renderNfseEmitir();
 }
 
+// Endereço da empresa como veio na nota emitida (grupo emit/enderNac do XML: cadastro nacional da NFS-e).
+// A base pública do CNPJ às vezes vem sem rua/número; a nota traz completo.
+async function enderecoDoXmlNfse(xml) {
+  const L = danfseLeitor(xml), end = L.no('emit/enderNac');
+  if (!end) return null;
+  const cMun = L.f('cMun', end);
+  const municipio = (cMun && cMun === L.f('DPS/infDPS/cLocEmi') && L.f('xLocEmi')) || await danfseNomeMunicipio(cMun);
+  return { logradouro: L.f('xLgr', end), numero_endereco: L.f('nro', end), complemento: L.f('xCpl', end), bairro: L.f('xBairro', end),
+    cep: L.f('CEP', end), municipio: municipio ? municipio.toUpperCase() : '', uf: L.f('UF', end) };
+}
+async function enderecoDaNotaDoCliente(clienteId) {
+  const r = await api(`nfse_emissoes?cliente_id=eq.${clienteId}&situacao=eq.emitida&xml_nfse=not.is.null&select=xml_nfse&order=emitida_em.desc&limit=1`);
+  const xml = Array.isArray(r) && r[0] && r[0].xml_nfse;
+  return xml ? await enderecoDoXmlNfse(xml) : null;
+}
+// Grava SÓ os campos vazios do cadastro. Devolve true se o cadastro ficou com endereço.
+async function completarEnderecoCliente(cl, dados) {
+  const novo = {};
+  for (const [campo, valor] of Object.entries(dados || {})) if (!String(cl[campo] || '').trim() && String(valor || '').trim()) novo[campo] = String(valor).trim();
+  if (Object.keys(novo).length) {
+    const g = await api(`clientes?id=eq.${cl.id}`, 'PATCH', novo);
+    if (!Array.isArray(g) || !g.length) throw new Error('não salvou');
+    Object.assign(cl, novo);
+  }
+  return cadastroTemEndereco(cl);
+}
+
 // Clientes das notas do mês que estão sem endereço no cadastro (a declaração do Simples precisa dele).
 function clientesSemEnderecoNfse() {
   const ids = [...new Set(window._nfse.emissoes.map(e => e.cliente_id))];
@@ -7941,21 +7969,22 @@ async function preencherEnderecosCnpjNfse() {
   for (const [i, cl] of lista.entries()) {
     toast(`Buscando endereço ${i + 1} de ${lista.length}...`);
     try {
-      const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${nfDig(cl.cnpj)}`);
-      if (!r.ok) throw new Error(r.status);
-      const d = await r.json();
-      const novo = {};
-      const pares = { logradouro: [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), numero_endereco: d.numero, complemento: d.complemento, bairro: d.bairro, cep: d.cep, municipio: d.municipio, uf: d.uf };
-      for (const [campo, valor] of Object.entries(pares)) if (!String(cl[campo] || '').trim() && String(valor || '').trim()) novo[campo] = String(valor).trim();
-      if (!novo.logradouro && !String(cl.logradouro || '').trim()) throw new Error('CNPJ sem endereço');
-      const g = await api(`clientes?id=eq.${cl.id}`, 'PATCH', novo);
-      if (!Array.isArray(g) || !g.length) throw new Error('não salvou');
-      Object.assign(cl, novo); ok++;
+      // 1) Nota já emitida: endereço do cadastro nacional da NFS-e (completo).
+      let feito = await completarEnderecoCliente(cl, await enderecoDaNotaDoCliente(cl.id).catch(() => null));
+      // 2) Senão, base pública do CNPJ (Receita Federal, pela BrasilAPI).
+      if (!feito) {
+        const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${nfDig(cl.cnpj)}`);
+        if (r.ok) {
+          const d = await r.json();
+          feito = await completarEnderecoCliente(cl, { logradouro: [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), numero_endereco: d.numero, complemento: d.complemento, bairro: d.bairro, cep: d.cep, municipio: d.municipio, uf: d.uf });
+        }
+        await new Promise(r => setTimeout(r, 400)); // a BrasilAPI limita consultas seguidas
+      }
+      if (feito) ok++; else falhas.push(cl.razao_social);
     } catch (x) { falhas.push(cl.razao_social); }
-    await new Promise(r => setTimeout(r, 400)); // a BrasilAPI limita consultas seguidas
   }
   renderNfseEmitir();
-  alert(`Endereço preenchido em ${ok} cliente(s).${falhas.length ? `\n\nNão consegui: ${falhas.join(', ')}. Preencha esses na Carteira de Clientes.` : ''}`);
+  alert(`Endereço preenchido em ${ok} cliente(s).${falhas.length ? `\n\nAinda sem rua/número (${falhas.length}): ${falhas.join(', ')}.\n\nPara eles a base pública do CNPJ veio incompleta. Quando a nota de cada um for emitida, o sistema pega o endereço completo da própria nota e gera a declaração sozinho. Se preferir, preencha na Carteira de Clientes.` : ''}`);
 }
 
 // Abre o PDF e já deixa guardado na pasta do cliente (se ainda não estava).

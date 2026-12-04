@@ -7001,7 +7001,8 @@ function confNotaDoPrint(env) { return ((window._nfse || {}).emissoes || []).fin
 function confPrintPendente(env) {
   if (env.status === 'emitida') return false;
   const n = confNotaDoPrint(env);
-  return !(n && ['conferida', 'enviando', 'emitida'].includes(n.situacao));
+  // Nota que já foi conferida e depois deu erro na Receita continua conferida (o problema é na emissão, não no print).
+  return !(n && (['conferida', 'enviando', 'emitida'].includes(n.situacao) || (n.situacao === 'erro' && n.conferida_em)));
 }
 function numBR(s) {
   s = String(s ?? '').replace(/[^\d,.-]/g, '');

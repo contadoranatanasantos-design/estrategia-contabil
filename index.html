@@ -7016,7 +7016,7 @@ function irConferirPrint(envId) {
 let abaNfse = 'emitir', filtroNfse = 'todos';
 // Emissão DE VERDADE só depois que o teste no ambiente oficial de testes da Receita passar.
 // Enquanto for false, a tela só mostra "Testar na Receita" (nota sem valor fiscal).
-const NFSE_PRODUCAO_LIBERADA = false;
+const NFSE_PRODUCAO_LIBERADA = true; // liberado em 03/12/2026 depois de 2 testes aprovados na produção restrita
 const NFSE_API = (/^https?:$/.test(location.protocol) && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? location.origin : 'https://estrategia-contabil-phi.vercel.app') + '/api/nfse';
 const ibgePorUf = {};
 function nfDig(s) { return String(s || '').replace(/\D/g, ''); }

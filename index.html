@@ -4530,61 +4530,93 @@ function abrirValidarSenhasCert() {
   document.getElementById('validar-cert-senhas').focus();
 }
 
+const ROT_VAL_CERT = {
+  salva: ['#059669', 'ok: a senha salva já abre'], corrigida: ['#059669', 'ok: senha encontrada e salva agora'],
+  senha: ['#DC2626', 'nenhuma senha abriu: digite a certa no certificado'], arquivo: ['#DC2626', 'arquivo não é um certificado .pfx válido: anexe de novo'],
+  naoA1: ['#B45309', 'não é A1 (.pfx): não serve para emitir pelo sistema'], baixar: ['#DC2626', 'não consegui baixar o arquivo'],
+  semchave: ['#DC2626', 'o arquivo não tem a chave privada'], gravar: ['#DC2626', 'abriu, mas não consegui salvar a senha: tente de novo'],
+  semcert: ['#DC2626', 'sem certificado guardado'], conferindo: ['#6B7280', 'conferindo...']
+};
+const certValOk = r => r.st === 'salva' || r.st === 'corrigida';
+const certValVencido = r => r.venc && r.venc < new Date();
+
+// Confere um certificado: baixa, tenta as senhas e grava a que abrir. Devolve { st, venc }.
+async function checarCertValidacao(c, extras) {
+  if (!c) return { st: 'semcert' };
+  if (!/\.(pfx|p12)$/i.test(c.nome_arquivo || '')) return { st: 'naoA1' };
+  let binario;
+  try {
+    const r = await storageFetch(`/object/certificados/${c.storage_path}`);
+    if (!r.ok) throw new Error(r.status);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    binario = '';
+    for (let i = 0; i < bytes.length; i += 8192) binario += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  } catch (e) { return { st: 'baixar' }; }
+  const salva = c.senha || '';
+  let achou = null, ultimo = 'senha';
+  for (const s of [...new Set([salva, salva.trim(), ...extras])]) {
+    const a = abrirPfxNavegador(binario, s);
+    if (!a.erro) { achou = { senha: s, venc: a.validoAte }; break; }
+    ultimo = a.erro;
+    if (a.erro !== 'senha') break;
+    await new Promise(r => setTimeout(r));
+  }
+  if (!achou) return { st: ultimo };
+  if (achou.senha === salva) return { st: 'salva', venc: achou.venc };
+  const g = await api(`certificados?id=eq.${c.id}`, 'PATCH', { senha: achou.senha });
+  if (Array.isArray(g) && g.length) { c.senha = achou.senha; return { st: 'corrigida', venc: achou.venc }; }
+  return { st: 'gravar', venc: achou.venc };
+}
+
+function desenharValidacaoCert(fim) {
+  const v = window._valCert, box = document.getElementById('validar-cert-resultado');
+  if (!v || !box) return;
+  const ok = v.res.filter(r => certValOk(r) && !certValVencido(r)).length;
+  const peso = r => (certValOk(r) && !certValVencido(r)) ? 1 : 0;
+  box.innerHTML = `<div style="font-size:13px;margin-bottom:8px">${fim ? '<strong>Pronto.</strong> ' : '<i class="ti ti-loader"></i> Conferindo... '}${v.res.length} de ${v.total} · <span style="color:#059669"><strong>${ok}</strong> ok</span> · <span style="color:#DC2626"><strong>${v.res.length - ok}</strong> com problema</span>${fim && v.res.length - ok ? ' · clique em <strong>Resolver</strong> para anexar o certificado ou corrigir a senha sem sair daqui' : ''}</div>
+    <table class="table"><tbody>${[...v.res].sort((a, b) => peso(a) - peso(b)).map(r => `<tr>
+      <td style="font-size:12.5px">${escaparTexto(r.nome)}</td>
+      <td style="font-size:12px;color:${ROT_VAL_CERT[r.st][0]}">${ROT_VAL_CERT[r.st][1]}${r.venc ? `<div style="color:${certValVencido(r) ? '#DC2626' : '#6B7280'}">${certValVencido(r) ? 'VENCIDO em ' : 'vence em '}${r.venc.toLocaleDateString('pt-BR')}</div>` : ''}</td>
+      <td style="text-align:right">${fim && r.st !== 'conferindo' && (!certValOk(r) || certValVencido(r)) ? `<button class="btn btn-sm btn-navy" onclick="resolverCertValidacao('${r.clienteId}')"><i class="ti ti-upload"></i> Resolver</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
+}
+
 async function validarSenhasCert() {
   const extras = [...new Set(document.getElementById('validar-cert-senhas').value.split(/\s+/).filter(Boolean))];
-  const box = document.getElementById('validar-cert-resultado');
   const btn = document.getElementById('validar-cert-btn');
   try { await carregarForge(); } catch (e) { toast('Não consegui carregar o leitor de certificados. Confira a internet e tente de novo.', 'error'); return; }
   const nomes = Object.fromEntries((clientesCertificados || []).map(c => [c.id, c.razao_social]));
   const lista = Object.values(certificadosMap).filter(c => nomes[c.cliente_id]).sort((a, b) => nomes[a.cliente_id].localeCompare(nomes[b.cliente_id]));
+  window._valCert = { res: [], total: lista.length, extras };
   window._validandoCert = true; btn.disabled = true;
-  const res = [];
-  const ROT = {
-    salva: ['#059669', 'ok: a senha salva já abre'], corrigida: ['#059669', 'ok: senha encontrada e salva agora'],
-    senha: ['#DC2626', 'nenhuma senha abriu: digite a certa no certificado'], arquivo: ['#DC2626', 'arquivo não é um certificado .pfx válido: anexe de novo'],
-    naoA1: ['#B45309', 'não é A1 (.pfx): não serve para emitir pelo sistema'], baixar: ['#DC2626', 'não consegui baixar o arquivo'],
-    semchave: ['#DC2626', 'o arquivo não tem a chave privada'], gravar: ['#DC2626', 'abriu, mas não consegui salvar a senha: tente de novo']
-  };
-  const desenhar = (fim) => {
-    const ok = res.filter(r => r.st === 'salva' || r.st === 'corrigida').length;
-    box.innerHTML = `<div style="font-size:13px;margin-bottom:8px">${fim ? '<strong>Pronto.</strong> ' : '<i class="ti ti-loader"></i> Conferindo... '}${res.length} de ${lista.length} · <span style="color:#059669"><strong>${ok}</strong> ok</span> · <span style="color:#DC2626"><strong>${res.length - ok}</strong> com problema</span></div>
-      <table class="table"><tbody>${[...res].sort((a, b) => (['salva', 'corrigida'].includes(a.st) ? 1 : 0) - (['salva', 'corrigida'].includes(b.st) ? 1 : 0)).map(r => `<tr>
-        <td style="font-size:12.5px">${escaparTexto(r.nome)}</td>
-        <td style="font-size:12px;color:${ROT[r.st][0]}">${ROT[r.st][1]}${r.venc ? `<div style="color:${r.venc < new Date() ? '#DC2626' : '#6B7280'}">${r.venc < new Date() ? 'VENCIDO em ' : 'vence em '}${r.venc.toLocaleDateString('pt-BR')}</div>` : ''}</td></tr>`).join('')}</tbody></table>`;
-  };
   for (const c of lista) {
-    const item = { nome: nomes[c.cliente_id] };
-    res.push(item);
-    if (!/\.(pfx|p12)$/i.test(c.nome_arquivo || '')) { item.st = 'naoA1'; desenhar(); continue; }
-    let binario;
-    try {
-      const r = await storageFetch(`/object/certificados/${c.storage_path}`);
-      if (!r.ok) throw new Error(r.status);
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      binario = '';
-      for (let i = 0; i < bytes.length; i += 8192) binario += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-    } catch (e) { item.st = 'baixar'; desenhar(); continue; }
-    const salva = c.senha || '';
-    const tentativas = [...new Set([salva, salva.trim(), ...extras])];
-    let achou = null, ultimo = 'senha';
-    for (const s of tentativas) {
-      const a = abrirPfxNavegador(binario, s);
-      if (!a.erro) { achou = { senha: s, venc: a.validoAte }; break; }
-      ultimo = a.erro;
-      if (a.erro !== 'senha') break;
-      await new Promise(r => setTimeout(r));
-    }
-    if (!achou) { item.st = ultimo; desenhar(); continue; }
-    item.venc = achou.venc;
-    if (achou.senha === salva) item.st = 'salva';
-    else {
-      const g = await api(`certificados?id=eq.${c.id}`, 'PATCH', { senha: achou.senha });
-      if (Array.isArray(g) && g.length) { item.st = 'corrigida'; c.senha = achou.senha; } else item.st = 'gravar';
-    }
-    desenhar();
+    const item = { nome: nomes[c.cliente_id], clienteId: c.cliente_id, st: 'conferindo' };
+    window._valCert.res.push(item);
+    Object.assign(item, await checarCertValidacao(c, extras));
+    desenharValidacaoCert();
   }
-  desenhar(true);
+  desenharValidacaoCert(true);
   window._validandoCert = false; btn.disabled = false;
+}
+
+// "Resolver": abre o anexo do certificado daquele cliente por cima da lista; ao salvar ou fechar, volta para a lista
+// e confere de novo só aquele certificado.
+function resolverCertValidacao(clienteId) {
+  window._certVoltarValidacao = clienteId;
+  document.getElementById('ov-validar-cert').classList.remove('show');
+  abrirModalCertificado(clienteId);
+}
+async function voltarValidacaoCert(salvou) {
+  const clienteId = window._certVoltarValidacao;
+  if (!clienteId) return;
+  window._certVoltarValidacao = null;
+  document.getElementById('ov-validar-cert')?.classList.add('show');
+  if (!salvou || !window._valCert) return;
+  const item = window._valCert.res.find(r => r.clienteId === clienteId);
+  if (!item) return;
+  item.st = 'conferindo'; item.venc = null;
+  desenharValidacaoCert(true);
+  Object.assign(item, { venc: null }, await checarCertValidacao(certificadosMap[clienteId], window._valCert.extras));
+  desenharValidacaoCert(true);
 }
 
 async function pagCertificados() {
@@ -4675,7 +4707,7 @@ function modalCertificadoHTML() {
         </div>
         <div class="modal-footer">
           <input type="hidden" id="cert-cliente-id">
-          <button class="btn" onclick="fecharModal('ov-certificado')">Cancelar</button>
+          <button class="btn" onclick="fecharModal('ov-certificado');voltarValidacaoCert(false)">Cancelar</button>
           <button class="btn btn-navy" onclick="salvarCertificado()"><i class="ti ti-check"></i> Salvar</button>
         </div>
       </div>
@@ -4725,7 +4757,8 @@ async function salvarCertificado() {
     }
     toast('Certificado salvo!', 'success');
     fecharModal('ov-certificado');
-    pagCertificados();
+    await pagCertificados();
+    voltarValidacaoCert(true);
   } catch (e) {
     toast('Erro ao salvar certificado. Tente novamente.', 'error');
   } finally {

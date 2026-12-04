@@ -7184,6 +7184,7 @@ async function renderNfseEmitir() {
   const corpo = document.getElementById('nfse-corpo');
   await prepararNotasNfse();
   await nfseAssinarPrints();
+  await carregarPastaNfse();
   const { envios, emissoes, perfilPor, tomadores } = window._nfse;
   const comNota = new Set(emissoes.map(e => e.envio_print_id));
   const semPerfil = envios.filter(env => env.status !== 'emitida' && !comNota.has(env.id) && !(perfilPor[env.cliente_id] || {}).conferido_em);
@@ -7267,7 +7268,15 @@ function cartaoNotaNfse(e) {
         <span id="nfse-trava-${e.id}" style="margin-left:auto">${htmlConferirNfse(e, env)}</span>
         ${travada || !e.tomador_id ? '' : `<button class="btn btn-sm" onclick="testarNotaNfse('${e.id}')"><i class="ti ti-flask"></i> Testar na Receita</button>`}
         ${NFSE_PRODUCAO_LIBERADA && !travada ? `<button class="btn btn-sm btn-success" ${e.situacao === 'conferida' || e.situacao === 'erro' ? '' : 'disabled style="opacity:.5"'} onclick="emitirNotaNfse('${e.id}')"><i class="ti ti-send"></i> Emitir</button>` : ''}
-        ${e.situacao === 'emitida' ? `<button class="btn btn-sm" onclick="baixarPdfNfse('${e.id}')"><i class="ti ti-file-type-pdf"></i> PDF da nota</button><button class="btn btn-sm" onclick="completarNotaNfse('${e.id}')" title="Guarda o PDF na pasta do cliente e gera a declaração do Simples (se ainda faltar)"><i class="ti ti-folder-check"></i> Completar pasta</button><span style="font-size:11px;color:#9CA3AF">chave ${escaparTexto(e.chave_acesso || '')}</span>` : ''}
+        ${e.situacao === 'emitida' ? (() => {
+          const temPdf = naPastaNfse(e, nomePdfNfse(e)), temDecl = naPastaNfse(e, nomeDeclNfse(e));
+          const verde = 'background:#DCFCE7;color:#166534;border-color:#86EFAC';
+          const semEnd = !cadastroTemEndereco(nfseClienteDe(e.cliente_id));
+          return `<button class="btn btn-sm" style="${temPdf ? verde : ''}" onclick="baixarPdfNfse('${e.id}')" title="${temPdf ? 'O PDF já está na pasta do cliente. Clique para abrir.' : 'Gera o PDF, abre e guarda na pasta do cliente'}"><i class="ti ${temPdf ? 'ti-circle-check' : 'ti-file-type-pdf'}"></i> PDF da nota${temPdf ? ' ✓' : ''}</button>`
+            + (temPdf && temDecl
+              ? `<span class="btn btn-sm" style="${verde};cursor:default" title="PDF da nota e declaração do Simples já estão na pasta do cliente"><i class="ti ti-folder-check"></i> Pasta completa ✓</span>`
+              : `<button class="btn btn-sm" onclick="completarNotaNfse('${e.id}')" title="Guarda o PDF na pasta do cliente e gera a declaração do Simples (se ainda faltar)"><i class="ti ti-folder"></i> Completar pasta</button>${temPdf && !temDecl ? `<span style="font-size:11.5px;color:#B45309">${semEnd ? 'falta a declaração: cadastro sem endereço' : 'falta a declaração'}</span>` : ''}`);
+        })() + `<span style="font-size:11px;color:#9CA3AF">chave ${escaparTexto(e.chave_acesso || '')}</span>` : ''}
       </div>
       </div>
       ${colunaPrintNfse(e, env)}
@@ -7816,6 +7825,38 @@ async function pdfDanfseDaNota(id) {
   throw new Error('o XML desta nota não ficou guardado no sistema e a Receita não entregou o PDF. Baixe pelo Portal Contribuinte da NFS-e.');
 }
 
+// Nomes dos arquivos que a emissão deixa na pasta do cliente (os mesmos da importação de notas).
+const numeroNotaNfse = e => String(e.numero_nfse || '').replace(/^0+/, '') || 'sem número';
+const nomePdfNfse = e => `NF ${numeroNotaNfse(e).padStart(2, '0')}.pdf`;
+const nomeDeclNfse = e => `DECLARAÇÃO NF ${numeroNotaNfse(e)}.docx`;
+const mesAnoNfse = e => { const d = e.emitida_em ? new Date(e.emitida_em) : new Date(); return { mesDoc: d.getMonth(), anoDoc: d.getFullYear() }; };
+// O que já está na pasta de notas de cada cliente com nota emitida (para os ✓ dos botões).
+async function carregarPastaNfse() {
+  const n = window._nfse, ids = [...new Set(n.emissoes.filter(e => e.situacao === 'emitida').map(e => e.cliente_id))];
+  n.pastaPor = {};
+  if (!ids.length) return;
+  try {
+    const docs = await api(`documentos?tipo=eq.nf&cliente_id=in.(${ids.join(',')})&select=cliente_id,nome_arquivo,mes,ano`);
+    for (const d of (Array.isArray(docs) ? docs : [])) (n.pastaPor[d.cliente_id] = n.pastaPor[d.cliente_id] || new Set()).add(`${d.ano}-${d.mes}|${d.nome_arquivo}`);
+  } catch (x) { /* sem os ✓; os botões continuam funcionando */ }
+}
+function naPastaNfse(e, nome) {
+  const { mesDoc, anoDoc } = mesAnoNfse(e);
+  return !!(window._nfse.pastaPor || {})[e.cliente_id]?.has(`${anoDoc}-${mesDoc}|${nome}`);
+}
+// Guarda o PDF na pasta de notas do mês da emissão (se ainda não estiver lá).
+async function guardarPdfNfse(e, pdf) {
+  const { mesDoc, anoDoc } = mesAnoNfse(e);
+  const nome = nomePdfNfse(e);
+  if (await documentoJaExiste(e.cliente_id, 'nf', null, nome, mesDoc, anoDoc)) return;
+  const bin = atob(pdf), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const caminho = `${e.cliente_id}/${anoDoc}-${String(mesDoc + 1).padStart(2, '0')}/${Date.now()}-${sanitizarNomeArquivo(nome)}`;
+  const up = await storageFetch(`/object/documentos/${caminho}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: new Blob([bytes], { type: 'application/pdf' }) });
+  if (!up.ok) throw new Error('upload');
+  await api('documentos', 'POST', { cliente_id: e.cliente_id, mes: mesDoc, ano: anoDoc, nome_arquivo: nome, tipo: 'nf', storage_path: caminho });
+}
+
 // Depois de emitida: o mesmo que a importação de notas faz (PDF na pasta, número/valor na tarefa,
 // declaração do Simples) e o print marcado como "Nota emitida".
 async function posEmissaoNfse(e, r, silencioso) {
@@ -7831,15 +7872,7 @@ async function posEmissaoNfse(e, r, silencioso) {
   if (!pdf) { try { pdf = await pdfDanfseDaNota(e.id); } catch (x) { motivoPdf = x.message; } }
   if (pdf) {
     try {
-      const nome = `NF ${numero.padStart(2, '0')}.pdf`;
-      if (!(await documentoJaExiste(e.cliente_id, 'nf', null, nome, mesDoc, anoDoc))) {
-        const bin = atob(pdf), bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        const caminho = `${pasta}/${Date.now()}-${sanitizarNomeArquivo(nome)}`;
-        const up = await storageFetch(`/object/documentos/${caminho}`, { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: new Blob([bytes], { type: 'application/pdf' }) });
-        if (!up.ok) throw new Error('upload');
-        await api('documentos', 'POST', { cliente_id: e.cliente_id, mes: mesDoc, ano: anoDoc, nome_arquivo: nome, tipo: 'nf', storage_path: caminho });
-      }
+      await guardarPdfNfse({ ...e, numero_nfse: r.numero || e.numero_nfse }, pdf);
     } catch (x) { avisos.push('o PDF não foi para a pasta (use o botão "PDF da nota")'); }
   } else avisos.push('o PDF não foi gerado (' + (motivoPdf || 'erro desconhecido') + ')');
   // 2) Número e valor na tarefa de emissão de nota
@@ -7892,6 +7925,7 @@ async function completarNotaNfse(id) {
   if (!e || e.situacao !== 'emitida') return;
   toast('Completando a pasta da nota...');
   await posEmissaoNfse(e, { numero: e.numero_nfse });
+  renderNfseEmitir();
 }
 
 // Clientes das notas do mês que estão sem endereço no cadastro (a declaração do Simples precisa dele).
@@ -7924,10 +7958,17 @@ async function preencherEnderecosCnpjNfse() {
   alert(`Endereço preenchido em ${ok} cliente(s).${falhas.length ? `\n\nNão consegui: ${falhas.join(', ')}. Preencha esses na Carteira de Clientes.` : ''}`);
 }
 
+// Abre o PDF e já deixa guardado na pasta do cliente (se ainda não estava).
 async function baixarPdfNfse(id) {
+  const e = acharNotaNfse(id);
   toast('Montando o PDF da nota...');
-  try { abrirPdfBase64(await pdfDanfseDaNota(id), `NF ${acharNotaNfse(id)?.numero_nfse || ''}.pdf`); }
-  catch (x) { toast('Não consegui gerar o PDF: ' + x.message, 'error'); }
+  let pdf;
+  try { pdf = await pdfDanfseDaNota(id); abrirPdfBase64(pdf, e ? nomePdfNfse(e) : 'NF.pdf'); }
+  catch (x) { toast('Não consegui gerar o PDF: ' + x.message, 'error'); return; }
+  if (!e) return;
+  try { await guardarPdfNfse(e, pdf); toast('PDF aberto e guardado na pasta do cliente.', 'success'); }
+  catch (x) { toast('O PDF abriu, mas não consegui guardar na pasta do cliente.', 'error'); }
+  renderNfseEmitir();
 }
 
 function renderNfsePerfis() {

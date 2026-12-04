@@ -6675,7 +6675,7 @@ async function enviarParabens(i) {
 // A página pública é o envio.html (?t=<código>). Ela só ENVIA: o print vai para a pasta "prints-comissao"
 // e a linha para envios_print. Banco: adicionar_link_print_comissao.sql.
 const SITE_PUBLICO = 'https://estrategia-contabil-phi.vercel.app';
-const MSG_LINK_PRINT_PADRAO = 'Olá! Favor anexar nesse link o print para emitir a nota fiscal do valor da comissão:\n{link}\n\nAtenciosamente, Equipe Estratégia Contábil';
+const MSG_LINK_PRINT_PADRAO = 'Olá! Favor anexar nesse link o print para emitir a nota fiscal do valor da comissão:\n{link}\n\nLembrando que este link é individual da sua empresa e não pode ser compartilhado.\n\nAtenciosamente, Equipe Estratégia Contábil';
 let filtroPrints = 'todos';
 
 function linkEnvioPrint(token) {
@@ -7231,6 +7231,7 @@ function nfseSituacao(cl, p) {
   if (!p.modelo_id) bloqueios.push(nfseModeloSugerido(cl) ? 'modelo da nota não escolhido' : 'o CNAE do cliente não bate com nenhum modelo');
   if (!/^\d{7}$/.test(p.c_mun || '')) bloqueios.push('código IBGE do município do cliente');
   if (!p.regime) bloqueios.push('regime (Simples ou MEI)');
+  if (p.c_trib_mun && /^\d{7}$/.test(p.c_mun || '') && !NFSE_CTRIBMUN_PADRAO[p.c_mun]) avisos.push(`código de tributação municipal ${p.c_trib_mun} preenchido, mas esse código é de Maceió: neste município a Receita costuma recusar (erro E0314). Deixe em branco se não tiver certeza`);
   const cert = nfseCert(cl.id);
   if (cert !== 'ok') avisos.push(cert === 'vencido' ? 'certificado A1 vencido: não vai emitir até renovar' : cert === 'naoA1' ? 'o certificado guardado não é A1 (.pfx): emissão pelo sistema não funciona' : 'sem certificado no sistema: não vai emitir');
   return { bloqueios, avisos, conferido: !!p.conferido_em };
@@ -7416,7 +7417,7 @@ function cartaoNotaNfse(e) {
       </div>
       <div class="field" style="margin:10px 0 0"><label>Descrição do serviço</label>
         <textarea ${travada ? 'disabled' : ''} rows="3" onchange="salvarDescricaoNfse('${e.id}', this.value)">${escaparTexto(e.descricao || '')}</textarea></div>
-      ${e.erro ? `<div style="margin-top:8px;background:#FEE2E2;color:#991B1B;border-radius:8px;padding:8px 12px;font-size:12.5px"><strong>A Receita (ou o sistema) apontou:</strong> ${escaparTexto(e.erro)}</div>` : ''}
+      ${e.erro ? `<div style="margin-top:8px;background:#FEE2E2;color:#991B1B;border-radius:8px;padding:8px 12px;font-size:12.5px"><strong>A Receita (ou o sistema) apontou:</strong> ${escaparTexto(e.erro)}${/E0314/.test(e.erro) ? `<div style="margin-top:6px;color:#7F1D1D"><strong>O que fazer:</strong> o código municipal <b>${escaparTexto(e.c_trib_mun || '')}</b> não existe no município do cliente. Abra a aba <b>Perfis dos clientes</b>, clique neste cliente, <b>apague o campo do código de tributação municipal</b> (deixe em branco), clique em <b>Perfil conferido</b> e volte aqui para emitir de novo.</div>` : ''}</div>` : ''}
       <div id="nfse-teste-${e.id}"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
         ${env ? `<button class="btn btn-sm ${nfsePrintVisto(env.id) ? '' : 'btn-navy'}" onclick="verPrintNfse('${env.id}')"><i class="ti ti-eye"></i> Ver print${nfsePrintVisto(env.id) ? ' <i class="ti ti-check" style="color:var(--success)"></i>' : ''}</button>` : '<span style="font-size:12px;color:var(--danger)">print apagado: não dá para conferir</span>'}
@@ -8427,6 +8428,14 @@ async function salvarPerfilNfse(conferir) {
     : await api('nfse_perfis', 'POST', { cliente_id: cl.id, ...dados });
   if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar o perfil.', 'error'); return; }
   window._nfse.perfilPor[cl.id] = res[0];
+  // As notas deste cliente que ainda não foram emitidas guardaram o código antigo: passam a usar o do perfil.
+  const novoCod = dados.c_trib_mun;
+  const pendentes = (window._nfse.emissoes || []).filter(e => e.cliente_id === cl.id && ['preparada', 'conferida', 'erro'].includes(e.situacao) && (e.c_trib_mun || null) !== novoCod);
+  for (const e of pendentes) {
+    const r = await api(`nfse_emissoes?id=eq.${e.id}&situacao=in.(preparada,conferida,erro)`, 'PATCH', { c_trib_mun: novoCod });
+    if (Array.isArray(r) && r[0]) e.c_trib_mun = r[0].c_trib_mun;
+  }
+  if (pendentes.length) toast(`Código municipal atualizado também em ${pendentes.length} nota(s) ainda não emitida(s).`, 'success');
   fecharModal('ov-nfse');
   toast(conferir ? 'Perfil conferido!' : 'Perfil salvo (ainda falta conferir).', 'success');
   renderNfsePerfis();

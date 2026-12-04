@@ -7202,6 +7202,10 @@ async function renderNfseEmitir() {
       <strong>${semPerfil.length} print(s) esperando o perfil do cliente ser conferido:</strong>
       ${semPerfil.map(env => `<span style="display:inline-flex;gap:6px;align-items:center;margin:4px 8px 0 0">${escaparTexto(nfseClienteDe(env.cliente_id).razao_social || '?')} (R$ ${valorNF(env.total)}) <button class="btn btn-sm" onclick="abaNfse='perfis';renderNfse();abrirPerfilNfse('${env.cliente_id}')">Conferir perfil</button></span>`).join('')}
     </div></div>` : ''}
+    ${(() => { const sem = clientesSemEnderecoNfse(); return sem.length ? `<div class="card" style="border-left:4px solid var(--warning)"><div class="card-body" style="font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <span><strong>${sem.length} cliente(s) sem endereço no cadastro:</strong> a declaração do Simples dessas notas não é gerada. <span style="color:#6B7280">${sem.slice(0, 6).map(cl => escaparTexto(cl.razao_social)).join(', ')}${sem.length > 6 ? '...' : ''}</span></span>
+      <button class="btn btn-sm btn-navy" style="margin-left:auto" onclick="preencherEnderecosCnpjNfse()"><i class="ti ti-map-pin"></i> Preencher pelo CNPJ</button>
+    </div></div>` : ''; })()}
     ${NFSE_PRODUCAO_LIBERADA && conferidas.length ? `<div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="btn btn-success" onclick="emitirLoteNfse()"><i class="ti ti-send"></i> Emitir as ${conferidas.length} conferidas (R$ ${valorNF(total(conferidas))})</button></div>` : ''}
     ${emissoes.length ? emissoes.map(e => cartaoNotaNfse(e)).join('') : `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-inbox"></i>Nenhum print de ${meses[mesSel]} pronto para virar nota.<br>Os prints chegam pelo link do cliente (tela Prints de Comissão).</div></div></div>`}`;
 }
@@ -7245,7 +7249,7 @@ function cartaoNotaNfse(e) {
         <span id="nfse-trava-${e.id}" style="margin-left:auto">${htmlConferirNfse(e, env)}</span>
         ${travada || !e.tomador_id ? '' : `<button class="btn btn-sm" onclick="testarNotaNfse('${e.id}')"><i class="ti ti-flask"></i> Testar na Receita</button>`}
         ${NFSE_PRODUCAO_LIBERADA && !travada ? `<button class="btn btn-sm btn-success" ${e.situacao === 'conferida' || e.situacao === 'erro' ? '' : 'disabled style="opacity:.5"'} onclick="emitirNotaNfse('${e.id}')"><i class="ti ti-send"></i> Emitir</button>` : ''}
-        ${e.situacao === 'emitida' ? `<button class="btn btn-sm" onclick="baixarPdfNfse('${e.id}')"><i class="ti ti-file-type-pdf"></i> PDF da nota</button><span style="font-size:11px;color:#9CA3AF">chave ${escaparTexto(e.chave_acesso || '')}</span>` : ''}
+        ${e.situacao === 'emitida' ? `<button class="btn btn-sm" onclick="baixarPdfNfse('${e.id}')"><i class="ti ti-file-type-pdf"></i> PDF da nota</button><button class="btn btn-sm" onclick="completarNotaNfse('${e.id}')" title="Guarda o PDF na pasta do cliente e gera a declaração do Simples (se ainda faltar)"><i class="ti ti-folder-check"></i> Completar pasta</button><span style="font-size:11px;color:#9CA3AF">chave ${escaparTexto(e.chave_acesso || '')}</span>` : ''}
       </div>
       </div>
       ${colunaPrintNfse(e, env)}
@@ -7506,6 +7510,44 @@ async function posEmissaoNfse(e, r) {
   // 4) Print marcado como "Nota emitida"
   if (e.envio_print_id) await api(`envios_print?id=eq.${e.envio_print_id}`, 'PATCH', { status: 'emitida' });
   toast(`Nota nº ${numero} emitida${avisos.length ? ' — atenção: ' + avisos.join('; ') : ' e guardada na pasta'}.`, avisos.length ? 'error' : 'success');
+}
+
+// Refaz o que fica depois da emissão (PDF na pasta, valor na tarefa, declaração do Simples). Não duplica o que já existe.
+async function completarNotaNfse(id) {
+  const e = acharNotaNfse(id);
+  if (!e || e.situacao !== 'emitida') return;
+  toast('Completando a pasta da nota...');
+  await posEmissaoNfse(e, { numero: e.numero_nfse });
+}
+
+// Clientes das notas do mês que estão sem endereço no cadastro (a declaração do Simples precisa dele).
+function clientesSemEnderecoNfse() {
+  const ids = [...new Set(window._nfse.emissoes.map(e => e.cliente_id))];
+  return ids.map(nfseClienteDe).filter(cl => cl.id && !cadastroTemEndereco(cl));
+}
+// Preenche SÓ os campos vazios do endereço com os dados públicos do CNPJ (BrasilAPI, mesma busca do cadastro de cliente).
+async function preencherEnderecosCnpjNfse() {
+  const lista = clientesSemEnderecoNfse();
+  if (!lista.length || !confirm(`Preencher o endereço de ${lista.length} cliente(s) com os dados públicos do CNPJ (Receita Federal)?\n\nSó os campos vazios do cadastro são preenchidos.`)) return;
+  let ok = 0; const falhas = [];
+  for (const [i, cl] of lista.entries()) {
+    toast(`Buscando endereço ${i + 1} de ${lista.length}...`);
+    try {
+      const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${nfDig(cl.cnpj)}`);
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const novo = {};
+      const pares = { logradouro: [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), numero_endereco: d.numero, complemento: d.complemento, bairro: d.bairro, cep: d.cep, municipio: d.municipio, uf: d.uf };
+      for (const [campo, valor] of Object.entries(pares)) if (!String(cl[campo] || '').trim() && String(valor || '').trim()) novo[campo] = String(valor).trim();
+      if (!novo.logradouro && !String(cl.logradouro || '').trim()) throw new Error('CNPJ sem endereço');
+      const g = await api(`clientes?id=eq.${cl.id}`, 'PATCH', novo);
+      if (!Array.isArray(g) || !g.length) throw new Error('não salvou');
+      Object.assign(cl, novo); ok++;
+    } catch (x) { falhas.push(cl.razao_social); }
+    await new Promise(r => setTimeout(r, 400)); // a BrasilAPI limita consultas seguidas
+  }
+  renderNfseEmitir();
+  alert(`Endereço preenchido em ${ok} cliente(s).${falhas.length ? `\n\nNão consegui: ${falhas.join(', ')}. Preencha esses na Carteira de Clientes.` : ''}`);
 }
 
 async function baixarPdfNfse(id) {

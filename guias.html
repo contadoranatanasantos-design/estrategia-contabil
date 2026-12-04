@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Guias de pagamento — Estratégia Contábil</title>
+  <!-- Prévia que aparece no WhatsApp -->
+  <meta property="og:title" content="Guias de pagamento — Estratégia Contábil">
+  <meta property="og:description" content="Toque para ver e baixar as guias e a apuração dos impostos.">
+  <meta property="og:image" content="https://estrategia-contabil-phi.vercel.app/logo.png">
+  <meta property="og:type" content="website">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root { --navy: #1B2A4A; --gold: #B8922A; --border: #E5E7EB; --muted: #6B7280; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--navy); min-height: 100vh; padding: 20px 14px; color: #111827; }
+    .box { background: #fff; border-radius: 16px; max-width: 480px; margin: 0 auto; padding: 26px 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); }
+    .logo { display: block; width: 150px; margin: 0 auto 18px; }
+    h1 { font-size: 20px; color: var(--navy); text-align: center; margin-bottom: 4px; }
+    .empresa { text-align: center; font-size: 15px; font-weight: 600; color: #374151; margin-bottom: 14px; }
+    .info { display: flex; gap: 10px; margin-bottom: 18px; }
+    .info div { flex: 1; background: #F8F9FB; border-radius: 10px; padding: 10px 12px; text-align: center; }
+    .info small { display: block; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+    .info b { font-size: 15px; color: var(--navy); }
+    .info .venc b { color: #B45309; }
+    .arq { display: flex; align-items: center; gap: 12px; border: 1.5px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+    .arq .ico { flex-shrink: 0; width: 40px; height: 48px; border-radius: 6px; background: #FEE2E2; color: #B91C1C; font-weight: 700; font-size: 12px; display: flex; align-items: center; justify-content: center; }
+    .arq .nome { flex: 1; font-size: 14px; color: #1F2937; word-break: break-word; line-height: 1.35; }
+    .arq a { flex-shrink: 0; text-decoration: none; background: var(--navy); color: #fff; font-size: 14px; font-weight: 600; padding: 10px 14px; border-radius: 9px; }
+    .sub { font-size: 14px; color: var(--muted); text-align: center; line-height: 1.5; }
+    .nota { font-size: 12.5px; color: var(--muted); text-align: center; margin-top: 14px; line-height: 1.5; }
+    .rodape { text-align: center; font-size: 12px; color: rgba(255,255,255,0.55); margin-top: 16px; }
+    .oculto { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <img src="logo.png" alt="Estratégia Contábil" class="logo">
+    <div id="tela-carregando"><p class="sub">Carregando…</p></div>
+    <div id="tela-invalido" class="oculto">
+      <h1>Link indisponível</h1>
+      <p class="sub" id="msg-invalido">Este link não está mais ativo. Fale com o escritório pelo WhatsApp para receber as guias de novo.</p>
+    </div>
+    <div id="tela-guias" class="oculto">
+      <h1>Guias de pagamento</h1>
+      <div class="empresa" id="empresa"></div>
+      <div class="info">
+        <div><small>Competência</small><b id="competencia"></b></div>
+        <div class="venc" id="caixa-venc"><small>Vencimento</small><b id="vencimento"></b></div>
+      </div>
+      <div id="lista"></div>
+      <p class="nota" id="validade"></p>
+    </div>
+  </div>
+  <div class="rodape">Estratégia Contábil · Setor Fiscal</div>
+
+<script>
+const SB_URL = 'https://kkfejhkxxgcyfdqjlysg.supabase.co';
+const SB_KEY = 'sb_publishable_KyMX7Ju85qr8Cq8IGpVfcg_Zl_isWEP';
+const MESES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+const TOKEN = (new URLSearchParams(location.search).get('t') || '').trim();
+const $ = id => document.getElementById(id);
+function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+function mostrar(tela) { ['tela-carregando', 'tela-invalido', 'tela-guias'].forEach(t => $(t).classList.toggle('oculto', t !== tela)); }
+const dataBR = iso => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ''); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
+
+async function iniciar() {
+  if (TOKEN.length < 24) { mostrar('tela-invalido'); return; }
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/rpc/pacote_guias_info`, { method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_token: TOKEN }) });
+    const d = r.ok ? await r.json() : null;
+    if (!d) { mostrar('tela-invalido'); return; }
+    if (d.expirado) { $('msg-invalido').textContent = 'Este link passou do prazo de 30 dias. Fale com o escritório pelo WhatsApp para receber as guias de novo.'; mostrar('tela-invalido'); return; }
+    $('empresa').textContent = d.empresa || '';
+    $('competencia').textContent = `${MESES[d.mes] || ''}/${d.ano}`;
+    if (d.vencimento) $('vencimento').textContent = dataBR(d.vencimento); else $('caixa-venc').classList.add('oculto');
+    const arqs = Array.isArray(d.arquivos) ? d.arquivos : [];
+    $('lista').innerHTML = arqs.length ? arqs.map(a => {
+      const pdf = /\.pdf$/i.test(a.nome || '');
+      const baixar = a.url + (a.url.includes('?') ? '&' : '?') + 'download=' + encodeURIComponent(a.nome || 'guia');
+      return `<div class="arq"><div class="ico">${pdf ? 'PDF' : 'ARQ'}</div><div class="nome">${esc(a.nome)}</div><a href="${esc(baixar)}" rel="noopener">Baixar</a></div>`;
+    }).join('') : '<p class="sub">Nenhum arquivo neste link.</p>';
+    if (d.expira_em) $('validade').textContent = `Os arquivos ficam disponíveis neste link até ${dataBR(d.expira_em)}. Dúvidas? Fale com a gente pelo WhatsApp.`;
+    mostrar('tela-guias');
+  } catch (e) { $('msg-invalido').textContent = 'Não consegui carregar agora. Verifique a internet e tente de novo.'; mostrar('tela-invalido'); }
+}
+iniciar();
+</script>
+</body>
+</html>

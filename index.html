@@ -7496,7 +7496,7 @@ const DANFSE_UF = { 11: 'RO', 12: 'AC', 13: 'AM', 14: 'RR', 15: 'PA', 16: 'AP', 
 // Descrições das opções do leiaute (Anexo I do leiaute da DPS/NFS-e).
 const DANFSE_TXT = {
   tpEmit: { 1: 'Prestador', 2: 'Tomador', 3: 'Intermediário' },
-  cStat: { 100: 'NFS-e Gerada', 101: 'NFS-e de Substituição Gerada', 102: 'NFS-e de Decisão Judicial', 103: 'NFS-e Avulsa' },
+  cStat: { 100: 'NFS-e Gerada', 101: 'NFS-e de Substituição Gerada', 102: 'NFS-e de Decisão Judicial', 103: 'NFS-e Avulsa', 107: 'NFS-e MEI' },
   finNFSe: { 0: 'NFS-e regular', 1: 'NFS-e de crédito', 2: 'NFS-e de débito' },
   ambGer: { 1: 'Prefeitura', 2: 'Sistema Nacional da NFS-e' },
   tpAmb: { 1: 'Produção', 2: 'Homologação' },
@@ -7534,6 +7534,7 @@ function danfseDoc(cnpj, cpf, nif) {
   return nif || '';
 }
 const danfseCep = v => { const d = String(v || '').replace(/\D/g, ''); return d.length === 8 ? d.replace(/^(\d{2})(\d{3})(\d{3})$/, '$1.$2-$3') : (v || ''); };
+const danfseFone = v => { const d = String(v || '').replace(/\D/g, ''); return d.length === 11 ? d.replace(/^(\d{2})(\d{5})(\d{4})$/, '($1) $2-$3') : d.length === 10 ? d.replace(/^(\d{2})(\d{4})(\d{4})$/, '($1) $2-$3') : (v || ''); };
 const danfseJunta = (lista, sep = ', ') => lista.map(x => String(x || '').trim()).filter(Boolean).join(sep);
 
 // Nome dos municípios pelo código IBGE (a NT manda imprimir o nome, não o código). Usa a API pública do IBGE.
@@ -7555,6 +7556,7 @@ const danfseUfDe = cod => DANFSE_UF[String(cod || '').slice(0, 2)] || '';
 async function danfsePessoa(L, base, emit) {
   if (!base && !emit) return null;
   const g = c => L.f(c, base) || (emit ? L.f(c, emit) : '');
+  // Telefone e e-mail: só os da DPS (o PDF do Portal não usa os do cadastro do emitente).
   const endNac = L.no('end/endNac', base), endExt = L.no('end/endExt', base), endE = emit ? L.no('enderNac', emit) : null;
   const cMun = (endNac && L.f('cMun', endNac)) || (endE && L.f('cMun', endE)) || '';
   const cep = (endNac && L.f('CEP', endNac)) || (endE && L.f('CEP', endE)) || '';
@@ -7564,10 +7566,10 @@ async function danfsePessoa(L, base, emit) {
   else if (cMun) {
     const nome = (emit && endE && cMun === L.f('cMun', endE) && L.f('cLocEmi', L.no('DPS/infDPS')) === cMun && L.f('xLocEmi')) || await danfseNomeMunicipio(cMun);
     municipio = danfseJunta([nome || cMun, (endE && cMun === L.f('cMun', endE) && L.f('UF', endE)) || danfseUfDe(cMun)], ' / ');
-    ibgeCep = danfseJunta([cMun, danfseCep(cep)], ' / ');
+    ibgeCep = danfseJunta([cMun.replace(/^(\d{2})(\d{5})$/, '$1.$2'), danfseCep(cep)], ' / '); // "27.04302", como no Portal
   }
   return {
-    doc: danfseDoc(g('CNPJ'), g('CPF'), g('NIF')), im: g('IM'), fone: g('fone'), nome: g('xNome'), email: g('email'),
+    doc: danfseDoc(g('CNPJ'), g('CPF'), g('NIF')), im: g('IM'), fone: danfseFone(L.f('fone', base)), nome: g('xNome'), email: L.f('email', base),
     municipio, ibgeCep,
     endereco: end ? danfseJunta([L.f('xLgr', end), L.f('nro', end), L.f('xCpl', end), L.f('xBairro', end)]) : ''
   };
@@ -7605,9 +7607,9 @@ async function gerarDanfsePdf(xml) {
     if (rotulo) { fonte(op.rotuloTam || 6, true); pdf.text(cabe(rotulo, w), x, y + 2.6); }
     if (valor !== undefined) { fonte(op.valorTam || 7, op.valorNegrito); pdf.text(cabe(val(valor), w), x, y + (rotulo ? 5.4 : 3.6)); }
   }
-  function tituloBloco(y, titulo, h = 6.3) { sombra(COL[0] + 0.2, y + 0.2, COL[1] - COL[0] - 0.4, h - 0.4); fonte(7, true); pdf.text(cabe(titulo.toUpperCase(), 49), COL[0] + 1, y + 3.6); }
+  function tituloBloco(y, titulo, h = 6.3) { sombra(COL[0] + 0.2, y + 0.2, COL[1] - COL[0] - 0.4, h - 0.4); fonte(7, true); pdf.text(cabe(titulo.toUpperCase().replace('NFS-E', 'NFS-e'), 49), COL[0] + 1, y + 3.6); }
   // Bloco que só diz uma frase (notas 2, 3 e 4 da NT): altura mínima 0,32 cm.
-  function blocoFrase(y, frase) { fonte(7, true); pdf.text(frase, X0 + 1, y + 3); linhaH(y + 4.4); return y + 4.4; }
+  function blocoFrase(y, frase) { fonte(7, false); pdf.text(frase, 105, y + 3, { align: 'center' }); linhaH(y + 4.4); return y + 4.4; }
 
   // ---------- CABEÇALHO ----------
   let y = 3;
@@ -7618,19 +7620,19 @@ async function gerarDanfsePdf(xml) {
   pdf.text('Documento Auxiliar da NFS-e', 105, y + 7.6, { align: 'center' });
   if (tpAmb === '2') { fonte(9, true, [220, 0, 0]); pdf.text('NFS-e SEM VALIDADE JURÍDICA', 105, y + 10.9, { align: 'center' }); }
   const cTribNac = fd('serv/cServ/cTribNac');
-  if (!/^99/.test(cTribNac)) { fonte(8, false); pdf.text(cabe('Município: ' + danfseJunta([f('xLocEmi'), ufEmi], ' / '), 49), COL[3] + 0.5, y + 3.4); }
+  if (!/^99/.test(cTribNac)) { fonte(8, false); pdf.text(cabe('Município: ' + danfseJunta([f('xLocEmi'), ufEmi], ' - '), 49), COL[3] + 0.5, y + 3.4); }
   fonte(6, false);
-  pdf.text(cabe('Ambiente Gerador: ' + val(DANFSE_TXT.ambGer[f('ambGer')] || f('ambGer')), 49), COL[3] + 0.5, y + 7.2);
-  pdf.text(cabe('Tipo de Ambiente: ' + val(DANFSE_TXT.tpAmb[tpAmb] || tpAmb), 49), COL[3] + 0.5, y + 9.7);
+  pdf.text(cabe('Ambiente Gerador: ' + val(f('ambGer')), 49), COL[3] + 0.5, y + 7.2);
+  pdf.text(cabe('Tipo de Ambiente: ' + val(tpAmb), 49), COL[3] + 0.5, y + 9.7);
   y += 11.6; linhaH(y);
 
   // ---------- DADOS DA NFS-e (rótulos 7pt caixa alta) + QR Code ----------
   const op7 = { rotuloTam: 7, h: 6.9 };
-  celula(0, y, 3, 'CHAVE DE ACESSO DA NFS-E', chave, op7); y += 7.7;
-  celula(0, y, 1, 'NÚMERO DA NFS-E', f('nNFSe'), op7); celula(1, y, 1, 'COMPETÊNCIA DA NFS-E', danfseData(fd('dCompet')), op7); celula(2, y, 1, 'DATA E HORA DA EMISSÃO DA NFS-E', danfseDataHora(f('dhProc')), op7); y += 6.9;
+  celula(0, y, 3, 'CHAVE DE ACESSO DA NFS-e', chave, op7); y += 7.7;
+  celula(0, y, 1, 'NÚMERO DA NFS-e', f('nNFSe'), op7); celula(1, y, 1, 'COMPETÊNCIA DA NFS-e', danfseData(fd('dCompet')), op7); celula(2, y, 1, 'DATA E HORA DA EMISSÃO DA NFS-e', danfseDataHora(f('dhProc')), op7); y += 6.9;
   celula(0, y, 1, 'NÚMERO DA DPS', fd('nDPS'), op7); celula(1, y, 1, 'SÉRIE DA DPS', fd('serie'), op7); celula(2, y, 1, 'DATA E HORA DA EMISSÃO DA DPS', danfseDataHora(fd('dhEmi')), op7); y += 6.9;
-  celula(0, y, 1, 'EMITENTE DA NFS-E', DANFSE_TXT.tpEmit[fd('tpEmit')] || fd('tpEmit'), { ...op7, sombra: true });
-  celula(1, y, 1, 'SITUAÇÃO DA NFS-E', DANFSE_TXT.cStat[f('cStat')] || f('cStat'), op7);
+  celula(0, y, 1, 'EMITENTE DA NFS-e', DANFSE_TXT.tpEmit[fd('tpEmit')] || fd('tpEmit'), { ...op7, sombra: true });
+  celula(1, y, 1, 'SITUAÇÃO DA NFS-e', DANFSE_TXT.cStat[f('cStat')] || f('cStat'), op7);
   celula(2, y, 1, 'FINALIDADE', ibsDps ? (DANFSE_TXT.finNFSe[L.f('finNFSe', ibsDps)] || L.f('finNFSe', ibsDps)) : (fd('finNFSe') ? (DANFSE_TXT.finNFSe[fd('finNFSe')] || fd('finNFSe')) : ''), op7);
   // QR Code: https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave= + chave (item 2.4.3), mínimo 1,52 x 1,52 cm em X 17,48 / Y 1,67.
   const qr = window.qrcode(0, 'M'); qr.addData('https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=' + chave); qr.make();
@@ -7667,10 +7669,10 @@ async function gerarDanfsePdf(xml) {
   // ---------- SERVIÇO PRESTADO ----------
   tituloBloco(y, 'Serviço Prestado');
   const cTribMun = fd('serv/cServ/cTribMun'), cNBS = fd('serv/cServ/cNBS');
-  celula(1, y, 1, 'Código de Tributação Nacional / Municipal', danfseJunta([cTribNac.replace(/^(\d{2})(\d{2})(\d{2})$/, '$1.$2.$3'), cTribMun], ' / '));
+  celula(1, y, 1, 'Código de Tributação Nacional / Municipal', cTribNac.replace(/^(\d{2})(\d{2})(\d{2})$/, '$1.$2.$3') + ' / ' + (cTribMun || '-'));
   celula(2, y, 1, 'Código da NBS', cNBS.replace(/^(\d)(\d{4})(\d{2})(\d{2})$/, '$1.$2.$3.$4'));
   const cLocPrest = fd('serv/locPrest/cLocPrestacao');
-  celula(3, y, 1, 'Local da Prestação / Sigla UF / País', cLocPrest ? danfseJunta([f('xLocPrestacao'), danfseUfDe(cLocPrest), 'BR'], ' / ') : danfseJunta([f('xLocPrestacao'), fd('serv/locPrest/cPaisPrestacao')], ' / '));
+  celula(3, y, 1, 'Local da Prestação / Sigla UF / País', cLocPrest ? [f('xLocPrestacao') || '-', danfseUfDe(cLocPrest) || '-', fd('serv/locPrest/cPaisPrestacao') || '-'].join(' / ') : danfseJunta([f('xLocPrestacao'), fd('serv/locPrest/cPaisPrestacao')], ' / '));
   y += 6.3;
   fonte(7, false);
   pdf.text(cabe(f('xTribMun') || f('xTribNac') || '-', LARG - 2), X0 + 1, y + 2.6); y += 3.8;
@@ -7686,11 +7688,11 @@ async function gerarDanfsePdf(xml) {
   else {
     tituloBloco(y, 'Tributação Municipal (ISSQN)');
     celula(1, y, 1, 'Tipo de Tributação do ISSQN', DANFSE_TXT.tribISSQN[ftm('tribISSQN')] || ftm('tribISSQN'));
-    celula(2, y, 2, 'Município / Sigla UF / País da Incidência do ISSQN', f('xLocIncid') ? danfseJunta([f('xLocIncid'), danfseUfDe(f('cLocIncid')), ftm('cPaisResult') || 'BR'], ' / ') : '');
+    celula(2, y, 2, 'Município / Sigla UF / País da Incidência do ISSQN', f('xLocIncid') ? [f('xLocIncid'), danfseUfDe(f('cLocIncid')) || '-', ftm('cPaisResult') || '-'].join(' / ') : '');
     y += 6.3;
     const regEsp = fd('prest/regTrib/regEspTrib');
     const linha2 = [DANFSE_TXT.regEspTrib[regEsp] || regEsp, ftm('tpImunidade') ? (DANFSE_TXT.tpImunidade[ftm('tpImunidade')] || ftm('tpImunidade')) : '', DANFSE_TXT.tpSusp[ftm('exigSusp/tpSusp')] || ftm('exigSusp/tpSusp'), ftm('exigSusp/nProcesso')];
-    if (linha2.some(Boolean)) { // nota 5: linha some se não houver dado nenhum
+    if (linha2.slice(1).some(Boolean) || (regEsp && regEsp !== '0')) { // nota 5: linha some se não houver dado nenhum
       celula(0, y, 1, 'Regime Especial de Tributação do ISSQN', linha2[0]); celula(1, y, 1, 'Tipo de Imunidade do ISSQN', linha2[1]);
       celula(2, y, 1, 'Suspensão da Exigibilidade do ISSQN', linha2[2]); celula(3, y, 1, 'Número Processo Suspensão', linha2[3]); y += 6.3;
     }
@@ -7722,15 +7724,14 @@ async function gerarDanfsePdf(xml) {
   // ---------- TRIBUTAÇÃO IBS / CBS ----------
   tituloBloco(y, 'Tributação IBS / CBS');
   const gIBSCBS = ibsDps ? L.no('valores/trib/gIBSCBS', ibsDps) : null;
-  celula(1, y, 1, 'CST / cClassTrib', gIBSCBS ? danfseJunta([L.f('CST', gIBSCBS), L.f('cClassTrib', gIBSCBS)], ' / ') : '');
+  celula(1, y, 1, 'CST / cClassTrib', [gIBSCBS ? L.f('CST', gIBSCBS) : '', gIBSCBS ? L.f('cClassTrib', gIBSCBS) : ''].map(val).join(' / '));
   celula(2, y, 2, 'Indicador de Operação / Código IBGE Incidência / Município Incidência / Sigla UF',
-    ibs ? danfseJunta([ibsDps ? L.f('cIndOp', ibsDps) : '', fi('cLocalidadeIncid'), fi('xLocalidadeIncid'), danfseUfDe(fi('cLocalidadeIncid'))], ' / ') : ''); y += 6.3;
-  let exclus = '';
-  if (ibs) exclus = danfseRS([fd('valores/vDescCondIncond/vDescIncond'), fi('valores/vCalcReeRepRes'), f('valores/vISSQN'), tf('piscofins/vPis'), tf('piscofins/vCofins')].reduce((s, v) => s + Number(v || 0), 0));
+    [ibsDps ? L.f('cIndOp', ibsDps) : '', fi('cLocalidadeIncid'), fi('xLocalidadeIncid'), danfseUfDe(fi('cLocalidadeIncid'))].map(val).join(' / ')); y += 6.3;
+  const exclus = danfseRS([fd('valores/vDescCondIncond/vDescIncond'), fi('valores/vCalcReeRepRes'), f('valores/vISSQN'), tf('piscofins/vPis'), tf('piscofins/vCofins')].reduce((s, v) => s + Number(v || 0), 0));
   celula(0, y, 1, 'Exclusões e Reduções da Base de Cálculo', exclus);
   celula(1, y, 1, 'Base de Cálculo Após Exclusões e Reduções', danfseRS(fi('valores/vBC')));
-  celula(2, y, 1, 'Red. Alíquota IBS / Red. Alíquota CBS', ibs ? danfseJunta([danfsePct(fi('valores/uf/pRedAliqUF')) || '-', danfsePct(fi('valores/mun/pRedAliqMun')) || '-', danfsePct(fi('valores/fed/pRedAliqCBS')) || '-'], ' / ') : '');
-  celula(3, y, 1, 'Alíquota - IBS UF / IBS Mun', ibs ? danfseJunta([danfsePct(fi('valores/uf/pIBSUF')) || '-', danfsePct(fi('valores/mun/pIBSMun')) || '-'], ' / ') : ''); y += 6.3;
+  celula(2, y, 1, 'Red. Alíquota IBS / Red. Alíquota CBS', [danfsePct(fi('valores/uf/pRedAliqUF')) || '-', danfsePct(fi('valores/mun/pRedAliqMun')) || '-', danfsePct(fi('valores/fed/pRedAliqCBS')) || '-'].join(' / '));
+  celula(3, y, 1, 'Alíquota - IBS UF / IBS Mun', [danfsePct(fi('valores/uf/pIBSUF')) || '-', danfsePct(fi('valores/mun/pIBSMun')) || '-'].join(' / ')); y += 6.3;
   celula(0, y, 1, 'Alíq. Efetiva Municipal - IBS', danfsePct(fi('valores/mun/pAliqEfetMun'))); celula(1, y, 1, 'Valor Apurado Municipal - IBS', danfseRS(fi('totCIBS/gIBS/gIBSMunTot/vIBSMun')));
   celula(2, y, 1, 'Alíq. Efetiva Estadual - IBS', danfsePct(fi('valores/uf/pAliqEfetUF'))); celula(3, y, 1, 'Valor Apurado Estadual - IBS', danfseRS(fi('totCIBS/gIBS/gIBSUFTot/vIBSUF'))); y += 6.3;
   celula(0, y, 1, 'Valor Total Apurado - IBS', danfseRS(fi('totCIBS/gIBS/vIBSTot'))); celula(1, y, 1, 'Alíquota - CBS', danfsePct(fi('valores/fed/pCBS')));
@@ -7744,9 +7745,9 @@ async function gerarDanfsePdf(xml) {
   celula(2, y, 1, 'Desconto Incondicionado', danfseRS(fd('valores/vDescCondIncond/vDescIncond')), op67);
   celula(3, y, 1, 'Desconto Condicionado', danfseRS(fd('valores/vDescCondIncond/vDescCond')), op67); y += 6.9;
   celula(0, y, 1, 'Total das Retenções (ISSQN / Federais)', danfseRS(f('valores/vTotalRet')), op67);
-  celula(1, y, 1, 'VALOR LÍQUIDO DA NFS-E', danfseRS(f('valores/vLiq')), { ...op67, rotuloTam: 7 });
-  celula(2, y, 1, 'Total do IBS/CBS', ibs ? danfseRS(Number(fi('totCIBS/gIBS/vIBSTot') || 0) + Number(fi('totCIBS/gCBS/vCBS') || 0)) : '', op67);
-  celula(3, y, 1, 'VALOR LÍQUIDO DA NFS-E + IBS/CBS', danfseRS(fi('totCIBS/vTotNF')), { ...op67, rotuloTam: 7, sombra: true }); y += 6.9;
+  celula(1, y, 1, 'VALOR LÍQUIDO DA NFS-e', danfseRS(f('valores/vLiq')), { ...op67, rotuloTam: 7 });
+  celula(2, y, 1, 'Total do IBS/CBS', danfseRS(Number(fi('totCIBS/gIBS/vIBSTot') || 0) + Number(fi('totCIBS/gCBS/vCBS') || 0)), op67);
+  celula(3, y, 1, 'VALOR LÍQUIDO DA NFS-e + IBS/CBS', danfseRS(fi('totCIBS/vTotNF') || 0), { ...op67, rotuloTam: 7, sombra: true }); y += 6.9;
   linhaH(y);
 
   // ---------- INFORMAÇÕES COMPLEMENTARES (sem canhoto: o bloco vai até o fim da página, item 2.3.3) ----------
@@ -7766,21 +7767,25 @@ async function gerarDanfsePdf(xml) {
   add('Inf. A. T. Mun.:', f('xOutInf'));
   // Totais aproximados dos tributos (Lei 12.741/2012) — nota 10; obrigatório.
   const tt = c => fd('valores/trib/totTrib/' + c);
-  let totais;
-  if (tt('vTotTrib/vTotTribFed') || tt('vTotTrib/vTotTribEst') || tt('vTotTrib/vTotTribMun'))
-    totais = `Federais: ${danfseRS(tt('vTotTrib/vTotTribFed')) || '-'} ; Estaduais: ${danfseRS(tt('vTotTrib/vTotTribEst')) || '-'} ; Municipais: ${danfseRS(tt('vTotTrib/vTotTribMun')) || '-'}`;
-  else if (tt('pTotTrib/pTotTribFed') || tt('pTotTrib/pTotTribEst') || tt('pTotTrib/pTotTribMun'))
-    totais = `Federais: ${danfsePct(tt('pTotTrib/pTotTribFed')) || '-'} ; Estaduais: ${danfsePct(tt('pTotTrib/pTotTribEst')) || '-'} ; Municipais: ${danfsePct(tt('pTotTrib/pTotTribMun')) || '-'}`;
-  else if (tt('pTotTribSN')) totais = `Simples Nacional: ${danfsePct(tt('pTotTribSN'))}`;
-  else if (tt('indTotTrib') === '0') totais = 'Não informados (Decreto nº 8.264/2014)';
-  else totais = '-';
+  // Mesmo formato do PDF do Portal Nacional (conferido em 04/12/2026): Federais / Estaduais / Municipais, "-" quando não houver.
+  const emValor = tt('vTotTrib/vTotTribFed') || tt('vTotTrib/vTotTribEst') || tt('vTotTrib/vTotTribMun');
+  const tot = c => emValor ? danfseRS(tt('vTotTrib/vTotTrib' + c)) : danfsePct(tt('pTotTrib/pTotTrib' + c));
+  const totais = `Federais: ${tot('Fed') || '-'}; Estaduais: ${tot('Est') || '-'}; Municipais: ${tot('Mun') || '-'};`;
   fonte(7, false);
   let texto = partes.join(' | ');
   let linhasInf = texto ? pdf.splitTextToSize(texto, LARG - 2) : [];
-  const maxLinhas = Math.floor((294 - y - 6) / 3);
+  const maxLinhas = Math.floor((294 - 8.6 - y - 6) / 3);
   if (linhasInf.length > maxLinhas) { linhasInf = linhasInf.slice(0, maxLinhas); linhasInf[maxLinhas - 1] = cabe(linhasInf[maxLinhas - 1] + '...', LARG - 2); }
-  linhasInf.push('Totais Aproximados dos Tributos cfe. Lei nº 12.741/2012: ' + totais);
+  linhasInf.push('Totais aproximados dos Tributos cfe. Lei nº 12.741/2012: ' + totais);
   pdf.text(linhasInf, X0 + 1, y + 2.8, { lineHeightFactor: 1.2 });
+
+  // Canhoto (opcional, item 2.1.13) — o PDF do Portal traz, então trazemos também.
+  const yc = 294 - 8.6;
+  pdf.setLineWidth(0.18); pdf.rect(X0 + 1.5, yc, LARG - 3, 6.7);
+  pdf.line(COL[1], yc, COL[1], yc + 6.7); pdf.line(COL[2], yc, COL[2], yc + 6.7);
+  celula(0, yc, 1, 'DATA CIENTIFICAÇÃO:', undefined, { rotuloTam: 7 });
+  celula(1, yc, 1, 'IDENTIFICAÇÃO E ASSINATURA', undefined, { rotuloTam: 7 });
+  celula(2, yc, 2, 'Nº NFS-e / CHAVE NFS-e', f('nNFSe') + ' / ' + chave, { rotuloTam: 7 });
 
   // Linhas verticais das colunas não são exigidas; borda da página com 1 ponto (item 2.2.3).
   pdf.setLineWidth(0.35); pdf.rect(X0, 3, LARG, 291);

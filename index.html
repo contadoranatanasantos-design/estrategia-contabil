@@ -2487,7 +2487,10 @@ async function pagLotes() {
         <button class="btn btn-navy" id="btn-baixar-guias-mes" onclick="baixarGuiasMes()"><i class="ti ti-file-zip"></i> Baixar guias de ${meses[mesSel]}/${anoSel} (.zip por cliente)</button>
         <div style="border-top:1px solid var(--border);margin:16px 0"></div>
         <div style="font-size:13px;color:#4B5563;margin-bottom:12px">Depois de baixar e extrair o .zip, use a lista abaixo pra abrir a conversa de cada cliente já com a mensagem certa pronta — você só arrasta o arquivo da pasta dele e aperta enviar.</div>
-        <button class="btn" id="btn-lista-envio-guias" onclick="abrirListaEnvioGuias()"><i class="ti ti-brand-whatsapp"></i> Ver lista para enviar (WhatsApp)</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-success" onclick="abrirFilaGuias()" title="Fila: o WhatsApp abre no próximo cliente com a mensagem e o link das guias. Você só aperta Enter."><i class="ti ti-link"></i> Enviar por link, em fila (WhatsApp)</button>
+          <button class="btn" id="btn-lista-envio-guias" onclick="abrirListaEnvioGuias()"><i class="ti ti-brand-whatsapp"></i> Ver lista para enviar (WhatsApp)</button>
+        </div>
         <div id="lista-envio-guias-area" style="margin-top:12px"></div>
       </div>
     </div>
@@ -3005,6 +3008,158 @@ async function abrirWhatsGuia(clienteId) {
   window.open(`whatsapp://send?phone=${numero}&text=${encodeURIComponent(mensagem)}`, '_blank');
   await marcarGuiaEnviada(clienteId);
   abrirListaEnvioGuias();
+}
+
+// ---- GUIAS POR LINK, EM FILA ----
+// Cada cliente recebe um link (guias.html?t=<código>) com as guias do mês para ver e baixar.
+// O link vale 30 dias. Banco: adicionar_link_guias.sql. O envio no WhatsApp continua sendo o Enter dela.
+const MSG_LINK_GUIAS_PADRAO = 'Prezado Cliente!\n\nSeguem as guias de pagamento e a apuração dos impostos da empresa {empresa}, referentes à competência {competencia}, com vencimento em {vencimento}.\n\nPara ver e baixar, é só acessar o link:\n{link}\n\nDisponibilizamos este material com antecedência para facilitar a programação financeira da sua empresa. Conte conosco se precisar de qualquer suporte ou esclarecimentos.\n\nAtenciosamente,\nSetor Fiscal | Estratégia Contábil';
+const VALIDADE_LINK_GUIAS = 30 * 24 * 3600; // segundos
+function linkGuias(token) {
+  const base = /^https?:$/.test(location.protocol) && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? location.origin : SITE_PUBLICO;
+  return `${base}/guias.html?t=${token}`;
+}
+const chaveVencGuias = () => `venc_guias_${anoSel}_${mesSel}`;
+
+async function abrirFilaGuias() {
+  if (!document.getElementById('ov-fila-guias')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-fila-guias" onclick="if(event.target===this)fecharFilaGuias()"><div class="modal" style="width:680px;max-height:92vh;overflow-y:auto" id="fila-guias"></div></div>`);
+  document.getElementById('ov-fila-guias').classList.add('show');
+  document.getElementById('fila-guias').innerHTML = '<div style="padding:20px;color:#9CA3AF">Carregando...</div>';
+  const [clientes, docs, envios, pacotes] = await Promise.all([
+    api('clientes?select=id,razao_social,telefone'),
+    api(`documentos?tipo=eq.guias&mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id,nome_arquivo,storage_path&order=nome_arquivo`),
+    api(`envios_guias?mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id`),
+    api(`pacotes_guias?mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id,token,teste,aberto_em,expira_em,vencimento,created_at&order=created_at.desc`)
+  ]);
+  if (!Array.isArray(pacotes)) {
+    document.getElementById('fila-guias').innerHTML = `<div class="modal-title">Falta um passo</div><div class="modal-sub">Para usar o envio por link, rode uma vez o SQL <strong>adicionar_link_guias.sql</strong> no Supabase (e publique o <strong>guias.html</strong> no GitHub).</div><div style="display:flex;justify-content:flex-end"><button class="btn" onclick="fecharFilaGuias()">Fechar</button></div>`;
+    return;
+  }
+  const docsPor = {};
+  (Array.isArray(docs) ? docs : []).forEach(d => (docsPor[d.cliente_id] = docsPor[d.cliente_id] || []).push(d));
+  const pacotePor = {};
+  pacotes.filter(x => !x.teste).forEach(x => { if (!pacotePor[x.cliente_id]) pacotePor[x.cliente_id] = x; });
+  window._filaGuias = {
+    clientes: (Array.isArray(clientes) ? clientes : []).filter(cl => docsPor[cl.id]).sort((a, b) => (a.razao_social || '').localeCompare(b.razao_social || '')),
+    docsPor, pacotePor, enviados: new Set((Array.isArray(envios) ? envios : []).map(e => e.cliente_id)), pronto: null, teste: null, falhou: {}
+  };
+  renderFilaGuias();
+}
+function fecharFilaGuias() { document.getElementById('ov-fila-guias')?.classList.remove('show'); }
+
+function mensagemLinkGuias(cl, link) {
+  const venc = localStorage.getItem(chaveVencGuias()) || '';
+  let texto = localStorage.getItem('msg_link_guias') || MSG_LINK_GUIAS_PADRAO;
+  // Sem data escolhida: tira o trecho ", com vencimento em {vencimento}" para a frase não ficar quebrada.
+  if (!venc) texto = texto.replace(/,? com vencimento em \{vencimento\}/g, '');
+  const vencBR = venc ? venc.split('-').reverse().join('/') : 'conforme indicado em cada guia';
+  return texto
+    .replace(/\{empresa\}/g, (cl.razao_social || '').replace(/^[0-9.\-\/ ]+/, '').trim())
+    .replace(/\{competencia\}/g, `${meses[mesSel]}/${anoSel}`)
+    .replace(/\{vencimento\}/g, vencBR)
+    .replace(/\{link\}/g, link);
+}
+
+// Cria o link do cliente (assina os arquivos por 30 dias). Fora do teste, reaproveita o link do mês que ainda vale.
+async function criarPacoteGuias(cl, teste) {
+  const f = window._filaGuias;
+  const venc = localStorage.getItem(chaveVencGuias()) || null;
+  const ja = !teste && f.pacotePor[cl.id];
+  if (ja && new Date(ja.expira_em) > new Date(Date.now() + 3 * 24 * 3600 * 1000) && (ja.vencimento || null) === venc) return linkGuias(ja.token);
+  const docs = f.docsPor[cl.id] || [];
+  const r = await storageFetch('/object/sign/documentos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: VALIDADE_LINK_GUIAS, paths: docs.map(d => d.storage_path) }) });
+  const assinados = await r.json();
+  if (!Array.isArray(assinados)) throw new Error('não consegui preparar os arquivos');
+  const arquivos = docs.map(d => { const a = assinados.find(x => x.path === d.storage_path); return a && a.signedURL ? { nome: d.nome_arquivo, url: SB_URL + '/storage/v1' + a.signedURL } : null; }).filter(Boolean);
+  if (!arquivos.length) throw new Error('nenhum arquivo de guia encontrado');
+  const token = novoTokenEnvio();
+  const expira = new Date(Date.now() + (VALIDADE_LINK_GUIAS - 3600) * 1000).toISOString();
+  const res = await api('pacotes_guias', 'POST', { token, cliente_id: cl.id, mes: mesSel, ano: anoSel, vencimento: venc, arquivos, expira_em: expira, teste: !!teste });
+  if (!Array.isArray(res) || !res.length) throw new Error('não consegui salvar o link');
+  if (!teste) f.pacotePor[cl.id] = res[0];
+  return linkGuias(token);
+}
+
+function renderFilaGuias() {
+  const f = window._filaGuias;
+  const cls = f.clientes;
+  const tel = cl => (cl.telefone || '').replace(/\D/g, '');
+  const proximo = cls.find(cl => !f.enviados.has(cl.id) && tel(cl) && !f.falhou[cl.id]);
+  const feitos = cls.filter(cl => f.enviados.has(cl.id)).length;
+  const abriram = cls.filter(cl => f.pacotePor[cl.id]?.aberto_em).length;
+  const venc = localStorage.getItem(chaveVencGuias()) || '';
+  const fmt = d => new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const pronto = f.pronto && proximo && f.pronto.clienteId === proximo.id ? f.pronto : null;
+  document.getElementById('fila-guias').innerHTML = `
+    <div class="modal-title">Guias de ${meses[mesSel]}/${anoSel} por link — ${feitos} de ${cls.length} enviados${abriram ? ` · ${abriram} abriram` : ''}</div>
+    <div class="modal-sub">Clique em <strong>Abrir próximo</strong>: o WhatsApp abre na conversa do cliente com a mensagem e o link das guias. Aperte <strong>Enter</strong> lá, volte aqui e clique de novo. O link vale 30 dias.</div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">
+      <div class="field" style="margin:0"><label>Vencimento das guias</label><input type="date" value="${venc}" onchange="localStorage.setItem(chaveVencGuias(), this.value);window._filaGuias.pronto=null;renderFilaGuias()"></div>
+      <div style="font-size:12px;color:#6B7280;flex:1;min-width:200px">Na mensagem: {empresa}, {competencia}, {vencimento} e {link} são trocados sozinhos.</div>
+    </div>
+    <div class="field" style="margin:0 0 10px"><label>Mensagem</label><textarea rows="7" style="font-size:13px" onchange="if(this.value.includes('{link}')){localStorage.setItem('msg_link_guias', this.value)}else{alert('A mensagem precisa ter {link}, que é onde entra o link das guias.');this.value=localStorage.getItem('msg_link_guias')||MSG_LINK_GUIAS_PADRAO}">${escaparTexto(localStorage.getItem('msg_link_guias') || MSG_LINK_GUIAS_PADRAO)}</textarea></div>
+    <div style="background:#F8F9FB;border-radius:8px;padding:10px 12px;margin-bottom:12px">
+      <div style="font-weight:600;font-size:13px;margin-bottom:6px"><i class="ti ti-flask"></i> Teste no seu WhatsApp (não conta como enviado)</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="fila-guias-teste-cl" style="max-width:260px">${cls.map(cl => `<option value="${cl.id}">${escaparTexto(cl.razao_social)}</option>`).join('')}</select>
+        <input id="fila-guias-meu-num" placeholder="Seu WhatsApp com DDD" value="${escaparTexto(localStorage.getItem('meu_whats') || '')}" onchange="localStorage.setItem('meu_whats', this.value)" style="width:170px">
+        ${f.teste ? `<button class="btn btn-success" onclick="abrirTesteFilaGuias()"><i class="ti ti-brand-whatsapp"></i> Abrir o teste no meu WhatsApp</button>` : `<button class="btn" onclick="prepararTesteFilaGuias()"><i class="ti ti-flask"></i> Preparar teste</button>`}
+      </div>
+    </div>
+    <div style="margin:10px 0">${proximo
+      ? (pronto
+        ? `<button class="btn btn-success" style="width:100%;justify-content:center;height:44px;font-size:15px" onclick="abrirProximoFilaGuias()"><i class="ti ti-brand-whatsapp"></i> Abrir próximo: ${escaparTexto(proximo.razao_social)}</button>`
+        : `<button class="btn" style="width:100%;justify-content:center;height:44px" disabled><i class="ti ti-loader"></i> Preparando o link de ${escaparTexto(proximo.razao_social)}...</button>`)
+      : `<div style="text-align:center;padding:12px;background:#ECFDF5;border-radius:8px;color:#065F46;font-weight:500"><i class="ti ti-circle-check"></i> Todos com telefone já foram enviados.</div>`}</div>
+    <div style="max-height:300px;overflow-y:auto"><table class="table"><tbody>${cls.map(cl => {
+      const feito = f.enviados.has(cl.id), pac = f.pacotePor[cl.id];
+      return `<tr><td style="${feito ? 'color:#9CA3AF' : ''}">${escaparTexto(cl.razao_social)}<div style="font-size:11px;color:#9CA3AF">${(f.docsPor[cl.id] || []).length} arquivo(s)</div></td>
+        <td style="font-size:12px">${f.falhou[cl.id] && !feito ? `<span style="color:var(--danger)">pulado: ${escaparTexto(f.falhou[cl.id])}</span>` : pac?.aberto_em ? `<span class="badge badge-success"><i class="ti ti-eye"></i> abriu ${fmt(pac.aberto_em)}</span>` : feito ? '<span class="badge">enviado</span>' : tel(cl) ? '<span style="color:#9CA3AF">na fila</span>' : '<span style="color:var(--danger)">sem telefone</span>'}</td>
+        <td style="text-align:right">${feito && tel(cl) ? `<button class="btn btn-sm" onclick="reenviarFilaGuias('${cl.id}')">reenviar</button>` : ''}</td></tr>`;
+    }).join('')}</tbody></table></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="fecharFilaGuias()">Fechar</button></div>`;
+  // Prepara o link do próximo já agora, para o clique abrir o WhatsApp na hora.
+  if (proximo && !pronto && !f.preparando) {
+    f.preparando = true;
+    criarPacoteGuias(proximo).then(link => { f.pronto = { clienteId: proximo.id, link }; })
+      .catch(x => { f.falhou[proximo.id] = x.message; })
+      .finally(() => { f.preparando = false; if (document.getElementById('ov-fila-guias')?.classList.contains('show')) renderFilaGuias(); });
+  }
+}
+
+function whatsGuias(telefone, texto) {
+  const d = String(telefone || '').replace(/\D/g, '');
+  window.open(`whatsapp://send?phone=${d.startsWith('55') ? d : '55' + d}&text=${encodeURIComponent(texto)}`, '_blank');
+}
+async function abrirProximoFilaGuias() {
+  const f = window._filaGuias, pr = f.pronto;
+  if (!pr) return;
+  const cl = f.clientes.find(c => c.id === pr.clienteId);
+  whatsGuias(cl.telefone, mensagemLinkGuias(cl, pr.link));
+  f.pronto = null; f.enviados.add(cl.id);
+  renderFilaGuias();
+  try { await marcarGuiaEnviada(cl.id); } catch (x) { /* a lista antiga também marca; não trava a fila */ }
+}
+async function reenviarFilaGuias(clienteId) {
+  const f = window._filaGuias, cl = f.clientes.find(c => c.id === clienteId);
+  try { const link = await criarPacoteGuias(cl); whatsGuias(cl.telefone, mensagemLinkGuias(cl, link)); }
+  catch (x) { toast('Não consegui reenviar: ' + x.message, 'error'); }
+}
+async function prepararTesteFilaGuias() {
+  const f = window._filaGuias;
+  const num = (document.getElementById('fila-guias-meu-num').value || '').replace(/\D/g, '');
+  if (num.length < 10) { alert('Digite o seu WhatsApp com DDD.'); return; }
+  localStorage.setItem('meu_whats', num);
+  const cl = f.clientes.find(c => c.id === document.getElementById('fila-guias-teste-cl').value);
+  toast('Preparando o teste...');
+  try { f.teste = { num, cl, link: await criarPacoteGuias(cl, true) }; renderFilaGuias(); }
+  catch (x) { toast('Não consegui preparar o teste: ' + x.message, 'error'); }
+}
+function abrirTesteFilaGuias() {
+  const t = window._filaGuias.teste;
+  if (!t) return;
+  whatsGuias(t.num, mensagemLinkGuias(t.cl, t.link));
+  window._filaGuias.teste = null; renderFilaGuias();
 }
 
 async function extrairTextoPDF(file) {

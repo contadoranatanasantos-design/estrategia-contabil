@@ -233,13 +233,16 @@ async function enviarDps(amb, xmlAssinado, chave) {
   return { ok: false, http: r.status, erros: errosDa(resp), bruto: resp };
 }
 
-async function baixarDanfse(amb, chaveAcesso, chave) {
+// PDF (DANFSe) pelo ADN. Devolve { b64 } ou { motivo } para a tela mostrar o que a Receita respondeu.
+async function baixarDanfseDetalhe(amb, chaveAcesso, chave) {
   try {
     const r = await chamar(`${AMBIENTES[amb].adn}/danfse/${chaveAcesso}`, { chave, accept: 'application/pdf', timeout: 30000 });
-    if (r.status === 200 && r.buffer.slice(0, 4).toString() === '%PDF') return r.buffer.toString('base64');
-    return null;
-  } catch (e) { return null; }
+    if (r.status === 200 && r.buffer.slice(0, 4).toString() === '%PDF') return { b64: r.buffer.toString('base64') };
+    const txt = r.buffer.toString('utf8').replace(/\s+/g, ' ').slice(0, 300);
+    return { motivo: `a Receita respondeu HTTP ${r.status}${txt ? ': ' + txt : ''}` };
+  } catch (e) { return { motivo: e.message === 'TEMPO_ESGOTADO' ? 'a Receita demorou mais de 30 segundos' : 'falha de conexão (' + e.message + ')' }; }
 }
+async function baixarDanfse(amb, chaveAcesso, chave) { return (await baixarDanfseDetalhe(amb, chaveAcesso, chave)).b64 || null; }
 
 // DPS já virou nota? (HEAD /dps/{id}) — usado antes de reenviar, para nunca emitir em dobro.
 async function dpsJaEmitida(amb, id, chave) {
@@ -415,9 +418,9 @@ async function acaoPdf(token, { emissao_id }) {
   const [e] = await sb(token, `nfse_emissoes?id=eq.${emissao_id}&select=cliente_id,chave_acesso,situacao`);
   if (!e || e.situacao !== 'emitida' || !e.chave_acesso) throw new ErroNfse('Esta nota ainda não foi emitida.');
   const chave = await baixarCertificado(token, e.cliente_id);
-  const pdf = await baixarDanfse('producao', e.chave_acesso, chave);
-  if (!pdf) throw new ErroNfse('A Receita não entregou o PDF agora. Tente de novo em alguns minutos.', 502);
-  return { ok: true, pdf_b64: pdf };
+  const pdf = await baixarDanfseDetalhe('producao', e.chave_acesso, chave);
+  if (!pdf.b64) throw new ErroNfse(`A Receita não entregou o PDF agora (${pdf.motivo}). A nota está emitida: o PDF também pode ser baixado no Portal Contribuinte da NFS-e.`, 502);
+  return { ok: true, pdf_b64: pdf.b64 };
 }
 
 const ACOES = { testar_certificado: acaoTestarCertificado, testar: acaoTestar, emitir: acaoEmitir, pdf: acaoPdf };

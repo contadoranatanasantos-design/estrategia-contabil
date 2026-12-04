@@ -7015,7 +7015,7 @@ function irConferirPrint(envId) {
 // ===== NOTAS FISCAIS (NFS-e Nacional): modelos, tomadores e perfil de cada cliente =====
 // Nada aqui emite nota. Esta tela só guarda "como a nota de cada cliente deve sair".
 // O CNAE não vai na nota (o leiaute nacional não tem esse campo): ele só serve para sugerir o modelo.
-let abaNfse = 'emitir', filtroNfse = 'todos';
+let abaNfse = 'emitir', filtroNfse = 'todos', filtroNotasNfse = 'todas';
 // Emissão DE VERDADE só depois que o teste no ambiente oficial de testes da Receita passar.
 // Enquanto for false, a tela só mostra "Testar na Receita" (nota sem valor fiscal).
 const NFSE_PRODUCAO_LIBERADA = true; // liberado em 03/12/2026 depois de 2 testes aprovados na produção restrita
@@ -7212,7 +7212,20 @@ async function renderNfseEmitir() {
       ${conta('emitida') ? `<button class="btn" onclick="completarTodasNfse()" title="Gera o PDF de cada nota emitida, guarda na pasta do cliente, lança o valor na tarefa e gera a declaração do Simples (sem repetir o que já existe)"><i class="ti ti-folders"></i> Completar pasta das ${conta('emitida')} emitidas</button>` : ''}
       ${NFSE_PRODUCAO_LIBERADA && conferidas.length ? `<button class="btn btn-success" onclick="emitirLoteNfse()"><i class="ti ti-send"></i> Emitir as ${conferidas.length} conferidas (R$ ${valorNF(total(conferidas))})</button>` : ''}
     </div>` : ''}
-    ${emissoes.length ? emissoes.map(e => cartaoNotaNfse(e)).join('') : `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-inbox"></i>Nenhum print de ${meses[mesSel]} pronto para virar nota.<br>Os prints chegam pelo link do cliente (tela Prints de Comissão).</div></div></div>`}`;
+    ${emissoes.length ? (() => {
+      // Filtros: para achar as notas sem rolar a tela.
+      const grupos = [['todas', 'Todas', () => true], ['preparada', 'Falta conferir', e => e.situacao === 'preparada'],
+        ['conferida', 'Conferidas (falta emitir)', e => e.situacao === 'conferida'], ['emitida', 'Emitidas', e => e.situacao === 'emitida' || e.situacao === 'enviando'],
+        ['erro', 'Com erro', e => e.situacao === 'erro']];
+      if (!grupos.some(g => g[0] === filtroNotasNfse)) filtroNotasNfse = 'todas';
+      const busca = (window._nfseBuscaNota || '').trim().toLowerCase();
+      const regra = grupos.find(g => g[0] === filtroNotasNfse)[2];
+      const visiveis = emissoes.filter(regra).filter(e => !busca || (nfseClienteDe(e.cliente_id).razao_social || '').toLowerCase().includes(busca));
+      return `<div class="card"><div class="card-body" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px 14px">
+          ${grupos.map(([id, rot, f]) => `<button class="btn btn-sm ${filtroNotasNfse === id ? 'btn-navy' : ''}" onclick="filtroNotasNfse='${id}';renderNfseEmitir()">${rot} (${emissoes.filter(f).length})</button>`).join('')}
+          <input id="nfse-busca-nota" placeholder="Buscar cliente..." value="${escaparTexto(window._nfseBuscaNota || '')}" oninput="window._nfseBuscaNota=this.value;clearTimeout(window._nfseBuscaT);window._nfseBuscaT=setTimeout(()=>{renderNfseEmitir().then(()=>{const c=document.getElementById('nfse-busca-nota');if(c){c.focus();c.setSelectionRange(c.value.length,c.value.length);}})},400)" style="margin-left:auto;max-width:220px">
+        </div></div>` + (visiveis.length ? visiveis.map(e => cartaoNotaNfse(e)).join('') : '<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-filter-off"></i>Nenhuma nota neste filtro.</div></div></div>');
+    })() : `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-inbox"></i>Nenhum print de ${meses[mesSel]} pronto para virar nota.<br>Os prints chegam pelo link do cliente (tela Prints de Comissão).</div></div></div>`}`;
 }
 
 function cartaoNotaNfse(e) {

@@ -255,6 +255,26 @@ async function dpsJaEmitida(amb, id, chave) {
   if (r.status === 404) return { emitida: false };
   throw new ErroNfse(`Não consegui confirmar na Receita se a nota anterior foi emitida (HTTP ${r.status}). Nada foi reenviado.`, 409);
 }
+// A nota que a Receita achou com este número de DPS é mesmo a nota que estamos emitindo?
+// Confere valor do serviço e CNPJ do tomador. Se não bater, o número foi usado antes por outra nota do cliente
+// (outro programa, nota antiga) e NÃO pode ser tratado como "esta nota já saiu".
+function mesmaNota(xmlNfse, e, dados) {
+  const xml = String(xmlNfse || '');
+  const vServ = Number(campoXml(xml, 'vServ'));
+  const toma = (xml.match(/<toma>[\s\S]*?<(?:CNPJ|CPF)>(\d+)<\/(?:CNPJ|CPF)>/) || [])[1] || '';
+  return Math.abs(vServ - Number(e.valor)) < 0.005 && toma === dig(dados.tomador.cnpj);
+}
+// Reserva o próximo número de DPS que a Receita ainda não conhece (pula os já usados por outros programas).
+// Só CONSULTA a Receita; nada é emitido aqui.
+async function reservarNdpsLivre(token, e, dados, serie, chave) {
+  for (let i = 0; i < 40; i++) {
+    const n = await sb(token, 'rpc/reservar_ndps', { method: 'POST', body: { p_cliente: e.cliente_id } });
+    if (!n) throw new ErroNfse('Não consegui reservar o número da DPS (perfil do cliente).');
+    const ja = await dpsJaEmitida('producao', idDps({ cLocEmi: dados.cLocEmi, prestador: dados.prestador, serie, nDPS: n }), chave);
+    if (!ja.emitida) return n;
+  }
+  throw new ErroNfse('Os próximos 40 números de DPS deste cliente já foram usados por outro programa. Fale com o Claude para ajustar a numeração.');
+}
 async function consultarNfse(amb, chaveAcesso, chave) {
   const r = await chamar(`${AMBIENTES[amb].sefin}/nfse/${chaveAcesso}`, { chave });
   const j = json(r);
@@ -380,9 +400,8 @@ async function acaoEmitir(token, { emissao_id }) {
     chave = await baixarCertificado(token, e.cliente_id);
     let serie = e.serie, nDPS = e.ndps;
     if (!nDPS) {
-      nDPS = await sb(token, 'rpc/reservar_ndps', { method: 'POST', body: { p_cliente: e.cliente_id } });
-      if (!nDPS) throw new ErroNfse('Não consegui reservar o número da DPS (perfil do cliente).');
       serie = dados.serie || (await sb(token, `nfse_perfis?cliente_id=eq.${e.cliente_id}&select=serie`))[0].serie || '1';
+      nDPS = await reservarNdpsLivre(token, e, dados, serie, chave);
       await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { serie, ndps: nDPS } });
     } else {
       // Já tentou antes: pergunta à Receita se aquela DPS virou nota (evita nota em dobro).
@@ -390,9 +409,17 @@ async function acaoEmitir(token, { emissao_id }) {
       const ja = await dpsJaEmitida('producao', id, chave);
       if (ja.emitida && ja.chave) {
         const c = await consultarNfse('producao', ja.chave, chave);
-        await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { situacao: 'emitida', chave_acesso: ja.chave, numero_nfse: c.numero, xml_nfse: c.xmlNfse, emitida_em: new Date().toISOString(), erro: null } });
-        const pdf = await baixarDanfse('producao', ja.chave, chave);
-        return { ok: true, recuperada: true, chave: ja.chave, numero: c.numero, pdf_b64: pdf };
+        if (mesmaNota(c.xmlNfse, e, dados)) {
+          await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { situacao: 'emitida', chave_acesso: ja.chave, numero_nfse: c.numero, xml_nfse: c.xmlNfse, emitida_em: new Date().toISOString(), erro: null } });
+          const pdf = await baixarDanfse('producao', ja.chave, chave);
+          return { ok: true, recuperada: true, chave: ja.chave, numero: c.numero, pdf_b64: pdf };
+        }
+        // O número é de OUTRA nota do cliente (valor ou tomador diferentes): pega um número livre e para aqui.
+        // Ela confere e clica em Emitir de novo.
+        const novo = await reservarNdpsLivre(token, e, dados, serie, chave);
+        const msg = `O número de DPS ${nDPS} já tinha sido usado por outra nota deste cliente (NFS-e nº ${c.numero || '?'}, de outro valor ou tomador). Nada foi emitido agora. O sistema separou o número livre ${novo}: clique em Emitir de novo.`;
+        await sb(token, `nfse_emissoes?id=eq.${e.id}`, { method: 'PATCH', body: { ndps: novo, situacao: 'erro', erro: msg } });
+        return { ok: false, mensagem: msg, erros: [] };
       }
     }
     Object.assign(dados, { tpAmb: AMBIENTES.producao.tpAmb, serie, nDPS });

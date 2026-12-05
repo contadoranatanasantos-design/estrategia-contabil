@@ -3205,6 +3205,7 @@ async function baixarNotasMesZip(btn, quais) {
     const { docsPor } = dados;
     const enviados = (window._filaNf || {}).enviados || new Set();
     const clientes = quais === 'todas' || !quais ? dados.clientes
+      : quais === 'lista' ? filtradosNf()
       : quais === 'faltam' ? dados.clientes.filter(cl => !enviados.has(cl.id))
       : dados.clientes.filter(cl => cl.id === quais);
     if (!clientes.length) { toast('Nenhuma nota para baixar aqui.', 'error'); return; }
@@ -3244,7 +3245,7 @@ async function baixarNotasMesZip(btn, quais) {
     if (btn) btn.innerHTML = '<i class="ti ti-loader"></i> Compactando...';
     const blob = await zip.generateAsync({ type: 'blob' });
     const url = URL.createObjectURL(blob), a = document.createElement('a');
-    a.href = url; a.download = umSo ? `Nota ${(dados.notasPor[clientes[0].id] || []).join(' e ')} - ${sanitizarPastaBackup(empresaCurtaNf(clientes[0]))}.zip` : `Notas-${meses[mesSel]}-${anoSel}${quais === 'faltam' ? '-faltam-enviar' : ''}.zip`;
+    a.href = url; a.download = umSo ? `Nota ${(dados.notasPor[clientes[0].id] || []).join(' e ')} - ${sanitizarPastaBackup(empresaCurtaNf(clientes[0]))}.zip` : `Notas-${meses[mesSel]}-${anoSel}${quais === 'faltam' || (quais === 'lista' && (window._filaNf || {}).filtro === 'faltam') ? '-faltam-enviar' : ''}.zip`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     const avisos = [];
@@ -3265,7 +3266,11 @@ async function abrirFilaNotasWhats() {
   window._filaNf = { ...dados, enviados: new Set(enviadas) };
   renderFilaNotasWhats();
 }
-function fecharFilaNotasWhats() { document.getElementById('ov-fila-nf')?.classList.remove('show'); }
+function fecharFilaNotasWhats() {
+  document.getElementById('ov-fila-nf')?.classList.remove('show');
+  // Atualiza o "enviadas X · faltam Y" do cartão Emitidas.
+  if (document.getElementById('nfse-corpo') && typeof abaNfse !== 'undefined' && abaNfse === 'emitir') renderNfseEmitir();
+}
 
 function mensagemWhatsNf(cl) {
   return msgWhatsNf()
@@ -3279,8 +3284,15 @@ function marcarEnviadaNf(clienteId, sim) {
   localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...f.enviados]));
 }
 
+// Lista da janela conforme o filtro (todas / falta enviar / enviadas) e a busca por nome.
+function filtradosNf() {
+  const f = window._filaNf, b = (f.busca || '').trim().toLowerCase();
+  return f.clientes.filter(cl => (f.filtro === 'faltam' ? !f.enviados.has(cl.id) : f.filtro === 'enviadas' ? f.enviados.has(cl.id) : true)
+    && (!b || (cl.razao_social || '').toLowerCase().includes(b)));
+}
 function renderFilaNotasWhats() {
   const f = window._filaNf, cls = f.clientes;
+  const lista = filtradosNf();
   const tel = cl => (cl.telefone || '').replace(/\D/g, '');
   const temPdf = cl => (f.docsPor[cl.id] || []).some(d => /\.pdf$/i.test(d.nome_arquivo));
   const proximo = cls.find(cl => !f.enviados.has(cl.id) && tel(cl) && temPdf(cl));
@@ -3289,14 +3301,19 @@ function renderFilaNotasWhats() {
     <div class="modal-title">Notas de ${meses[mesSel]}/${anoSel} pelo WhatsApp — ${feitos} de ${cls.length} enviadas</div>
     <div class="modal-sub"><strong>1.</strong> Baixe as notas em pastas (uma pasta por empresa, com a nota e a declaração) e extraia o .zip (botão direito → <em>Extrair para...</em>). O botão <i class="ti ti-download"></i> de cada linha baixa só daquele cliente.<br>
       <strong>2.</strong> Clique em <strong>Abrir próximo</strong>: o WhatsApp abre na conversa do cliente com a mensagem pronta. Anexe os 2 arquivos da pasta dele, aperte <strong>Enter</strong>, volte aqui e clique de novo.</div>
-    <div style="margin:0 0 12px;display:flex;gap:8px;flex-wrap:wrap">${cls.length - feitos
-      ? `<button class="btn btn-navy" onclick="baixarNotasMesZip(this, 'faltam')"><i class="ti ti-file-zip"></i> Baixar as ${cls.length - feitos} que faltam enviar (.zip)</button>` : ''}
-      <button class="btn" onclick="baixarNotasMesZip(this, 'todas')"><i class="ti ti-file-zip"></i> Baixar todas as ${cls.length}</button></div>
+    <div style="margin:0 0 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      ${[['todas', `Todas (${cls.length})`], ['faltam', `Falta enviar (${cls.length - feitos})`], ['enviadas', `Enviadas (${feitos})`]].map(([id, rot]) =>
+        `<button class="btn btn-sm ${(f.filtro || 'todas') === id ? 'btn-navy' : ''}" onclick="window._filaNf.filtro='${id}';renderFilaNotasWhats()">${rot}</button>`).join('')}
+      <input id="fila-nf-busca" placeholder="Buscar cliente..." value="${escaparTexto(f.busca || '')}" oninput="window._filaNf.busca=this.value;clearTimeout(window._filaNfT);window._filaNfT=setTimeout(()=>{renderFilaNotasWhats();const c=document.getElementById('fila-nf-busca');c.focus();c.setSelectionRange(c.value.length,c.value.length)},300)" style="margin-left:auto;max-width:200px">
+    </div>
+    <div style="margin:0 0 12px">${lista.length
+      ? `<button class="btn btn-navy" onclick="baixarNotasMesZip(this, 'lista')"><i class="ti ti-file-zip"></i> ${lista.length === 1 ? `Baixar a nota de ${escaparTexto(empresaCurtaNf(lista[0]))}` : `Baixar as ${lista.length} desta lista (.zip, uma pasta por empresa)`}</button>`
+      : '<span style="font-size:13px;color:#6B7280">Nenhuma nota neste filtro.</span>'}</div>
     <div class="field" style="margin:0 0 10px"><label>Mensagem <span style="font-weight:400;color:#6B7280">({empresa} e {numero} são trocados sozinhos)</span></label><textarea rows="6" style="font-size:13px" onchange="localStorage.setItem('msg_whats_nf', this.value)">${escaparTexto(msgWhatsNf())}</textarea></div>
     <div style="margin:10px 0">${proximo
       ? `<button class="btn btn-success" style="width:100%;justify-content:center;height:44px;font-size:15px" onclick="abrirWhatsNotaNf('${proximo.id}')"><i class="ti ti-brand-whatsapp"></i> Abrir próximo: ${escaparTexto(proximo.razao_social)}</button>`
       : `<div style="text-align:center;padding:12px;background:#ECFDF5;border-radius:8px;color:#065F46;font-weight:500"><i class="ti ti-circle-check"></i> Todos com telefone já foram enviados.</div>`}</div>
-    <div style="max-height:320px;overflow-y:auto"><table class="table"><tbody>${cls.map(cl => {
+    <div style="max-height:320px;overflow-y:auto"><table class="table"><tbody>${lista.map(cl => {
       const feito = f.enviados.has(cl.id);
       const tem = (f.docsPor[cl.id] || []).map(d => /\.pdf$/i.test(d.nome_arquivo) ? 'PDF' : 'declaração').join(' + ') || 'nada na pasta';
       const sit = feito ? '<span class="badge badge-success">enviado</span>'
@@ -7512,7 +7529,16 @@ async function renderNfseEmitir() {
     <div class="grid-4">
       <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Falta conferir</div><div class="metric-value">${conta('preparada')}</div></div>
       <div class="metric"><div class="metric-label">Conferidas</div><div class="metric-value">${conferidas.length}</div><div class="metric-sub">R$ ${valorNF(total(conferidas))}</div></div>
-      <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Emitidas</div><div class="metric-value">${conta('emitida')}</div></div>
+      <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Emitidas</div><div class="metric-value">${conta('emitida')}</div>${(() => {
+        // Enviadas ao cliente (marcadas na janela "Enviar notas pelo WhatsApp", guardado neste computador).
+        const ids = [...new Set(emissoes.filter(e => e.situacao === 'emitida').map(e => e.cliente_id))];
+        if (!ids.length) return '';
+        let env = []; try { env = JSON.parse(localStorage.getItem(chaveEnviadasNf()) || '[]'); } catch (x) { env = []; }
+        const enviadas = ids.filter(id => env.includes(id)).length, faltam = ids.length - enviadas;
+        return `<div style="font-size:12px;margin-top:2px;cursor:pointer" onclick="abrirFilaNotasWhats()" title="Abrir a janela de envio">${faltam
+          ? `<span style="color:var(--danger);font-weight:600"><i class="ti ti-alert-triangle"></i> enviadas ${enviadas} · faltam ${faltam}</span>`
+          : `<span style="color:var(--success);font-weight:600"><i class="ti ti-circle-check"></i> todas enviadas</span>`}</div>`;
+      })()}</div>
       <div class="metric" style="border-left-color:var(--danger)"><div class="metric-label">Com erro</div><div class="metric-value">${conta('erro')}</div></div>
     </div>
     ${semPerfil.length ? `<div class="card"><div class="card-body" style="font-size:13px">

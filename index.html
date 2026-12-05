@@ -3196,12 +3196,20 @@ async function carregarNotasParaEnvio() {
 }
 
 // Um .zip com uma pasta por empresa (PDF da nota + declaração do Simples).
-async function baixarNotasMesZip(btn) {
+// quais: 'faltam' (só as que ainda não foram enviadas), 'todas' ou o id de um cliente.
+async function baixarNotasMesZip(btn, quais) {
   const original = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader"></i> Buscando as notas...'; }
   try {
-    const { clientes, docsPor } = window._filaNf || await carregarNotasParaEnvio();
-    const zip = new JSZip();
+    const dados = window._filaNf || await carregarNotasParaEnvio();
+    const { docsPor } = dados;
+    const enviados = (window._filaNf || {}).enviados || new Set();
+    const clientes = quais === 'todas' || !quais ? dados.clientes
+      : quais === 'faltam' ? dados.clientes.filter(cl => !enviados.has(cl.id))
+      : dados.clientes.filter(cl => cl.id === quais);
+    if (!clientes.length) { toast('Nenhuma nota para baixar aqui.', 'error'); return; }
+    const umSo = clientes.length === 1 && quais !== 'todas' && quais !== 'faltam';
+    const zip = new JSZip(), soltos = [];
     const semPdf = [];
     let feitos = 0, arquivos = 0, falhas = 0;
     for (const cl of clientes) {
@@ -3215,16 +3223,28 @@ async function baixarNotasMesZip(btn) {
           const r = await storageFetch(`/object/sign/documentos/${d.storage_path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 3600 }) });
           const data = await r.json();
           if (!data.signedURL) { falhas++; continue; }
-          zip.file(`${pasta}/${d.nome_arquivo}`, await (await fetch(SB_URL + '/storage/v1' + data.signedURL)).blob());
+          const conteudo = await (await fetch(SB_URL + '/storage/v1' + data.signedURL)).blob();
+          // Um cliente só (ex.: mandar por e-mail): os 2 arquivos soltos, com o nome da empresa, sem .zip para extrair.
+          if (umSo) soltos.push({ nome: d.nome_arquivo.replace(/(\.[a-z0-9]+)$/i, ` - ${pasta}$1`), blob: conteudo });
+          else zip.file(`${pasta}/${d.nome_arquivo}`, conteudo);
           arquivos++;
         } catch (x) { falhas++; }
       }
     }
     if (!arquivos) { toast('Nenhuma nota encontrada na pasta. Clique antes em "Completar pasta".', 'error'); return; }
+    if (umSo) {
+      for (const f of soltos) {
+        const u = URL.createObjectURL(f.blob), el = document.createElement('a');
+        el.href = u; el.download = f.nome; document.body.appendChild(el); el.click(); el.remove();
+        setTimeout(() => URL.revokeObjectURL(u), 10000);
+      }
+      toast(`Baixados para Downloads: ${soltos.map(f => f.nome).join(' e ')}.`, falhas ? 'error' : 'success');
+      return;
+    }
     if (btn) btn.innerHTML = '<i class="ti ti-loader"></i> Compactando...';
     const blob = await zip.generateAsync({ type: 'blob' });
     const url = URL.createObjectURL(blob), a = document.createElement('a');
-    a.href = url; a.download = `Notas-${meses[mesSel]}-${anoSel}.zip`;
+    a.href = url; a.download = umSo ? `Nota ${(dados.notasPor[clientes[0].id] || []).join(' e ')} - ${sanitizarPastaBackup(empresaCurtaNf(clientes[0]))}.zip` : `Notas-${meses[mesSel]}-${anoSel}${quais === 'faltam' ? '-faltam-enviar' : ''}.zip`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     const avisos = [];
@@ -3267,9 +3287,11 @@ function renderFilaNotasWhats() {
   const feitos = cls.filter(cl => f.enviados.has(cl.id)).length;
   document.getElementById('fila-nf').innerHTML = `
     <div class="modal-title">Notas de ${meses[mesSel]}/${anoSel} pelo WhatsApp — ${feitos} de ${cls.length} enviadas</div>
-    <div class="modal-sub"><strong>1.</strong> Baixe as notas em pastas (uma pasta por empresa, com a nota e a declaração) e extraia o .zip (botão direito → <em>Extrair tudo</em>).<br>
+    <div class="modal-sub"><strong>1.</strong> Baixe as notas em pastas (uma pasta por empresa, com a nota e a declaração) e extraia o .zip (botão direito → <em>Extrair para...</em>). O botão <i class="ti ti-download"></i> de cada linha baixa só daquele cliente.<br>
       <strong>2.</strong> Clique em <strong>Abrir próximo</strong>: o WhatsApp abre na conversa do cliente com a mensagem pronta. Anexe os 2 arquivos da pasta dele, aperte <strong>Enter</strong>, volte aqui e clique de novo.</div>
-    <div style="margin:0 0 12px"><button class="btn btn-navy" onclick="baixarNotasMesZip(this)"><i class="ti ti-file-zip"></i> Baixar as ${cls.length} notas em pastas (.zip)</button></div>
+    <div style="margin:0 0 12px;display:flex;gap:8px;flex-wrap:wrap">${cls.length - feitos
+      ? `<button class="btn btn-navy" onclick="baixarNotasMesZip(this, 'faltam')"><i class="ti ti-file-zip"></i> Baixar as ${cls.length - feitos} que faltam enviar (.zip)</button>` : ''}
+      <button class="btn" onclick="baixarNotasMesZip(this, 'todas')"><i class="ti ti-file-zip"></i> Baixar todas as ${cls.length}</button></div>
     <div class="field" style="margin:0 0 10px"><label>Mensagem <span style="font-weight:400;color:#6B7280">({empresa} e {numero} são trocados sozinhos)</span></label><textarea rows="6" style="font-size:13px" onchange="localStorage.setItem('msg_whats_nf', this.value)">${escaparTexto(msgWhatsNf())}</textarea></div>
     <div style="margin:10px 0">${proximo
       ? `<button class="btn btn-success" style="width:100%;justify-content:center;height:44px;font-size:15px" onclick="abrirWhatsNotaNf('${proximo.id}')"><i class="ti ti-brand-whatsapp"></i> Abrir próximo: ${escaparTexto(proximo.razao_social)}</button>`
@@ -3282,7 +3304,8 @@ function renderFilaNotasWhats() {
         : tel(cl) ? '<span style="color:#9CA3AF">na fila</span>' : '<span style="color:var(--danger)">sem telefone</span>';
       return `<tr><td style="${feito ? 'color:#9CA3AF' : ''}">${escaparTexto(cl.razao_social)}<div style="font-size:11px;color:#9CA3AF">NF ${escaparTexto((f.notasPor[cl.id] || []).join(', '))} · ${tem}</div></td>
         <td style="font-size:12px">${sit}</td>
-        <td style="text-align:right;white-space:nowrap">${feito && tel(cl) ? `<button class="btn btn-sm" onclick="abrirWhatsNotaNf('${cl.id}')">abrir de novo</button>` : ''}
+        <td style="text-align:right;white-space:nowrap">${temPdf(cl) ? `<button class="btn btn-sm" title="Baixar só a nota e a declaração deste cliente (para mandar por e-mail, por exemplo)" onclick="baixarNotasMesZip(this, '${cl.id}')"><i class="ti ti-download"></i></button>` : ''}
+          ${feito && tel(cl) ? `<button class="btn btn-sm" onclick="abrirWhatsNotaNf('${cl.id}')">abrir de novo</button>` : ''}
           ${feito ? `<button class="btn btn-sm" title="Voltar para a fila" onclick="marcarEnviadaNf('${cl.id}', false);renderFilaNotasWhats()"><i class="ti ti-arrow-back-up"></i></button>` : ''}</td></tr>`;
     }).join('')}</tbody></table></div>
     <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="fecharFilaNotasWhats()">Fechar</button></div>`;

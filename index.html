@@ -7681,7 +7681,12 @@ async function renderNfseEmitir() {
     <div class="grid-4">
       <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Falta conferir</div><div class="metric-value">${conta('preparada')}</div></div>
       <div class="metric"><div class="metric-label">Conferidas</div><div class="metric-value">${conferidas.length}</div><div class="metric-sub">R$ ${valorNF(total(conferidas))}</div></div>
-      <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Emitidas</div><div class="metric-value">${conta('emitida')}</div>${(() => {
+      <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Emitidas (total)</div>${(() => {
+        // Total de notas emitidas no mês e quanto somam; depois, separado: pelo sistema e fora do sistema (Portal).
+        const sis = emissoes.filter(e => e.situacao === 'emitida' || e.situacao === 'enviando'), fora = emissoes.filter(e => e.situacao === 'fora');
+        return `<div class="metric-value">${sis.length + fora.length}</div><div class="metric-sub" style="font-weight:600">R$ ${valorNF(total(sis) + total(fora))}</div>
+          <div style="font-size:11.5px;color:#6B7280;margin-top:4px;line-height:1.5">Pelo sistema: <strong>${sis.length}</strong> · R$ ${valorNF(total(sis))}<br>Fora do sistema (Portal): <strong>${fora.length}</strong> · R$ ${valorNF(total(fora))}</div>`;
+      })()}${(() => {
         // Enviadas ao cliente (marcadas na janela "Enviar notas pelo WhatsApp", guardado neste computador).
         const ids = [...new Set(emissoes.filter(e => e.situacao === 'emitida' || e.situacao === 'fora').map(e => e.cliente_id))];
         if (!ids.length) return '';
@@ -7701,9 +7706,9 @@ async function renderNfseEmitir() {
       <span><strong>${sem.length} cliente(s) sem endereço no cadastro:</strong> a declaração do Simples dessas notas não é gerada. <span style="color:#6B7280">${sem.slice(0, 6).map(cl => escaparTexto(cl.razao_social)).join(', ')}${sem.length > 6 ? '...' : ''}</span></span>
       <button class="btn btn-sm btn-navy" style="margin-left:auto" onclick="preencherEnderecosCnpjNfse()"><i class="ti ti-map-pin"></i> Preencher pelo CNPJ</button>
     </div></div>` : ''; })()}
-    ${(NFSE_PRODUCAO_LIBERADA && conferidas.length) || conta('emitida') ? `<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-      ${conta('emitida') ? `<button class="btn btn-success" onclick="abrirFilaNotasWhats()" title="Baixe as notas em pastas (uma por empresa) e abra o WhatsApp de cliente a cliente com a mensagem pronta. Você anexa e aperta Enter."><i class="ti ti-brand-whatsapp"></i> Enviar notas pelo WhatsApp</button>` : ''}
-      ${conta('emitida') ? `<button class="btn" onclick="completarTodasNfse()" title="Gera o PDF de cada nota emitida, guarda na pasta do cliente, lança o valor na tarefa e gera a declaração do Simples (sem repetir o que já existe)"><i class="ti ti-folders"></i> Completar pasta das ${conta('emitida')} emitidas</button>` : ''}
+    ${(NFSE_PRODUCAO_LIBERADA && conferidas.length) || conta('emitida') || conta('fora') ? `<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      ${conta('emitida') || conta('fora') ? `<button class="btn btn-success" onclick="abrirFilaNotasWhats()" title="Baixe as notas em pastas (uma por empresa) e abra o WhatsApp de cliente a cliente com a mensagem pronta. Você anexa e aperta Enter."><i class="ti ti-brand-whatsapp"></i> Enviar notas pelo WhatsApp</button>` : ''}
+      ${conta('emitida') ? `<button class="btn" onclick="completarTodasNfse()" title="Gera o PDF de cada nota emitida, guarda na pasta do cliente, lança o valor na tarefa e gera a declaração do Simples (sem repetir o que já existe)"><i class="ti ti-folders"></i> Completar pasta das ${conta('emitida')} emitidas pelo sistema</button>` : ''}
       ${NFSE_PRODUCAO_LIBERADA && conferidas.length ? `<button class="btn btn-success" onclick="emitirLoteNfse()"><i class="ti ti-send"></i> Emitir as ${conferidas.length} conferidas (R$ ${valorNF(total(conferidas))})</button>` : ''}
     </div>` : ''}
     ${emissoes.length ? (() => {

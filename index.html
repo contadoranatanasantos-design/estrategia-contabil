@@ -7153,6 +7153,12 @@ async function marcarPrintEmitida(id, emitida) {
   const res = await api(`envios_print?id=eq.${id}`, 'PATCH', { status: emitida ? 'emitida' : 'recebido' });
   if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar.', 'error'); return; }
   Object.assign(acharEnvioPrint(id), res[0]);
+  // A prévia da nota deste print acompanha: emitida pelo Portal sai da fila de emissão; desmarcou, volta para conferir.
+  const nota = confNotaDoPrint({ id });
+  if (nota && (emitida ? ['preparada', 'conferida', 'erro'].includes(nota.situacao) : nota.situacao === 'fora')) {
+    const r = await api(`nfse_emissoes?id=eq.${nota.id}&situacao=in.(${emitida ? 'preparada,conferida,erro' : 'fora'})`, 'PATCH', emitida ? { situacao: 'fora', conferida_em: null } : { situacao: 'preparada', conferida_em: null });
+    if (Array.isArray(r) && r[0]) Object.assign(nota, r[0]);
+  }
   renderPrints();
 }
 
@@ -7471,7 +7477,7 @@ function renderNfse() {
 }
 
 // ===== Emitir notas do mês: prévia a partir do print, conferência, teste e emissão =====
-const NFSE_SIT = { preparada: ['badge-warning', 'Falta conferir'], conferida: ['badge-info', 'Conferida'], enviando: ['badge-navy', 'Enviando...'], emitida: ['badge-success', 'Emitida'], erro: ['badge-danger', 'Erro'] };
+const NFSE_SIT = { preparada: ['badge-warning', 'Falta conferir'], conferida: ['badge-info', 'Conferida'], enviando: ['badge-navy', 'Enviando...'], emitida: ['badge-success', 'Emitida'], erro: ['badge-danger', 'Erro'], fora: ['badge-success', 'Emitida pelo Portal'] };
 function nfseMesAnterior(mes, ano) { const m = (mes + 11) % 12; return `${meses[m].toLowerCase()} de ${mes === 0 ? ano - 1 : ano}`; }
 function nfseDescricao(tom, envio, mes, ano) {
   if (!tom) return '';
@@ -7511,11 +7517,24 @@ async function prepararNotasNfseAgora() {
   return criadas;
 }
 
+// Print marcado como "Nota emitida" à mão (nota feita no Portal): a prévia do sistema vira "Emitida pelo Portal",
+// para nunca ser emitida de novo pelo botão Emitir / Emitir as conferidas.
+async function sincronizarEmitidasForaNfse() {
+  const { envios, emissoes } = window._nfse;
+  for (const e of emissoes) {
+    const env = envios.find(x => x.id === e.envio_print_id);
+    if (env && env.status === 'emitida' && ['preparada', 'conferida', 'erro'].includes(e.situacao)) {
+      const r = await api(`nfse_emissoes?id=eq.${e.id}&situacao=in.(preparada,conferida,erro)`, 'PATCH', { situacao: 'fora', conferida_em: null });
+      if (Array.isArray(r) && r[0]) Object.assign(e, r[0]);
+    }
+  }
+}
 async function renderNfseEmitir() {
   const corpo = document.getElementById('nfse-corpo');
   await prepararNotasNfse();
   await nfseAssinarPrints();
   await carregarPastaNfse();
+  await sincronizarEmitidasForaNfse();
   const { envios, emissoes, perfilPor, tomadores } = window._nfse;
   const comNota = new Set(emissoes.map(e => e.envio_print_id));
   const semPerfil = envios.filter(env => env.status !== 'emitida' && !comNota.has(env.id) && !(perfilPor[env.cliente_id] || {}).conferido_em);
@@ -7557,7 +7576,7 @@ async function renderNfseEmitir() {
     ${emissoes.length ? (() => {
       // Filtros: para achar as notas sem rolar a tela.
       const grupos = [['todas', 'Todas', () => true], ['preparada', 'Falta conferir', e => e.situacao === 'preparada'],
-        ['conferida', 'Conferidas (falta emitir)', e => e.situacao === 'conferida'], ['emitida', 'Emitidas', e => e.situacao === 'emitida' || e.situacao === 'enviando'],
+        ['conferida', 'Conferidas (falta emitir)', e => e.situacao === 'conferida'], ['emitida', 'Emitidas', e => e.situacao === 'emitida' || e.situacao === 'enviando' || e.situacao === 'fora'],
         ['erro', 'Com erro', e => e.situacao === 'erro']];
       if (!grupos.some(g => g[0] === filtroNotasNfse)) filtroNotasNfse = 'todas';
       const busca = (window._nfseBuscaNota || '').trim().toLowerCase();
@@ -7576,7 +7595,7 @@ function cartaoNotaNfse(e) {
   const p = perfilPor[e.cliente_id] || {};
   const env = envios.find(x => x.id === e.envio_print_id);
   const sit = NFSE_SIT[e.situacao] || ['', e.situacao];
-  const travada = ['enviando', 'emitida'].includes(e.situacao);
+  const travada = ['enviando', 'emitida', 'fora'].includes(e.situacao);
   const mun = p.c_mun === '2704302' ? 'Maceió' : (cl.municipio || p.c_mun || '');
   return `<div class="card" id="nfse-nota-${e.id}" style="${e.situacao === 'emitida' ? 'opacity:.85' : ''}">
     <div class="card-header" style="flex-wrap:wrap;gap:8px">
@@ -7628,6 +7647,7 @@ function cartaoNotaNfse(e) {
 // O "espelho" do print ao lado da nota: ela compara sem abrir outra aba.
 // A trava continua: o botão Conferido só aparece depois que a imagem do print carregou na tela.
 function htmlConferirNfse(e, env) {
+  if (e.situacao === 'fora') return '<span style="font-size:12px;color:#6B7280">Marcada como emitida pelo Portal (em Prints de Comissão). O sistema não emite esta.</span>';
   if (['enviando', 'emitida'].includes(e.situacao)) return '';
   if (!e.tomador_id) return '<span style="font-size:12px;color:#92400E">Escolha o tomador para conferir e testar.</span>';
   if (e.situacao === 'conferida') return `<span style="display:inline-flex;gap:8px;align-items:center"><span class="badge badge-success" style="font-size:13px;padding:5px 10px"><i class="ti ti-check"></i> Conferida</span><button class="btn btn-sm" onclick="conferirNotaNfse('${e.id}', false)" title="Voltar para falta conferir">Desfazer</button></span>`;

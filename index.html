@@ -7109,7 +7109,7 @@ function renderPrints() {
               : `<button class="btn btn-sm btn-navy" onclick="marcarPrintEmitida('${e.id}', true)"><i class="ti ti-check"></i> Nota emitida</button>`}
             <button class="btn btn-sm btn-danger" onclick="excluirPrint('${e.id}')" title="Apagar este envio"><i class="ti ti-trash"></i></button>
           </div>
-        </div>`).join('')
+        </div>`).join('') + (window._prints.nfseOk ? `<button class="btn btn-sm" style="margin-top:6px" onclick="abrirLancarValorPrint('${cl.id}')" title="Mais uma nota para este cliente no mês (ele pediu outra nota)"><i class="ti ti-plus"></i> Lançar outra nota</button>` : '')
         : `<span style="font-size:12px;color:#9CA3AF">${link ? 'Ainda não enviou' : '—'}</span>
            ${window._prints.nfseOk ? `<button class="btn btn-sm" style="margin-left:8px" onclick="abrirLancarValorPrint('${cl.id}')" title="O cliente mandou o valor por fora (e-mail, calculadora...): digite aqui e a nota vai para Notas Fiscais"><i class="ti ti-pencil-plus"></i> Lançar valor</button>` : ''}`;
       const abertoEm = enviadosMes[cl.id];
@@ -7395,9 +7395,12 @@ function abrirLancarValorPrint(clienteId) {
       <div style="font-size:11px;color:#6B7280;margin-top:3px">Não achou a empresa? Cadastre em Notas Fiscais → Tomadores.</div></div>
     <div class="field"><label>Descrição do serviço</label><textarea id="lv-desc" rows="4" oninput="window._lancarValor.descManual=true"></textarea></div>
     <div class="field"><label>O que o cliente mandou (opcional: print, e-mail, foto da calculadora)</label><input type="file" id="lv-arquivo" accept="image/*,application/pdf"></div>
+    <label style="display:flex;gap:8px;align-items:flex-start;background:#F8F9FB;border-radius:8px;padding:10px 12px;font-size:13px;cursor:pointer;margin-bottom:6px">
+      <input type="checkbox" id="lv-portal" style="margin-top:2px" onchange="document.getElementById('lv-salvar-txt').textContent=this.checked?'Salvar como emitida pelo Portal':'Salvar e conferir'">
+      <span><strong>Já emiti esta nota pelo Portal</strong> (cliente sem certificado ou com certificado vencido). O sistema só registra: a nota fica <em>Emitida pelo Portal</em> e nunca é emitida de novo. Depois importe o PDF na pasta de notas dele.</span></label>
     <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
       <button class="btn" onclick="document.getElementById('ov-lancar-valor').classList.remove('show')">Cancelar</button>
-      <button class="btn btn-success" id="lv-salvar" onclick="salvarLancarValorPrint()"><i class="ti ti-circle-check"></i> Salvar e conferir</button>
+      <button class="btn btn-success" id="lv-salvar" onclick="salvarLancarValorPrint()"><i class="ti ti-circle-check"></i> <span id="lv-salvar-txt">Salvar e conferir</span></button>
     </div>`;
   document.getElementById('ov-lancar-valor').classList.add('show');
   atualizarDescLancarValor(true);
@@ -7429,7 +7432,8 @@ async function salvarLancarValorPrint() {
   if (!(valor > 0)) { toast('Digite o valor da nota.', 'error'); return; }
   if (!tomadorId) { toast('Escolha o tomador.', 'error'); return; }
   if (!descricao) { toast('Escreva a descrição do serviço.', 'error'); return; }
-  if (!confirm(`Confere?\n\n${cl.razao_social}\nValor: R$ ${valorNF(valor)}\n\n${descricao}`)) return;
+  const portal = document.getElementById('lv-portal').checked;
+  if (!confirm(`${portal ? 'Registrar como JÁ EMITIDA pelo Portal' : 'Confere'}?\n\n${cl.razao_social}\nValor: R$ ${valorNF(valor)}\n\n${descricao}`)) return;
   const btn = document.getElementById('lv-salvar'); btn.disabled = true;
   try {
     // 1) O que o cliente mandou fica guardado junto (opcional).
@@ -7442,14 +7446,20 @@ async function salvarLancarValorPrint() {
     }
     // 2) Entra como um "print" do mês, lançado pelo escritório.
     const env = await api('envios_print', 'POST', { cliente_id: cl.id, mes: mesSel, ano: anoSel, comissao: valor, premio: 0, total: valor,
-      observacao: 'Lançado pelo escritório (o cliente mandou o valor por fora)', storage_path, nome_arquivo, status: 'recebido' });
+      observacao: portal ? 'Lançado pelo escritório: nota emitida pelo Portal' : 'Lançado pelo escritório (o cliente mandou o valor por fora)', storage_path, nome_arquivo, status: portal ? 'emitida' : 'recebido' });
     if (!Array.isArray(env) || !env[0]) throw new Error('não consegui salvar o valor');
     (p.enviosPor[cl.id] = p.enviosPor[cl.id] || []).push(env[0]);
     window._nfse.envios.push(env[0]);
     // 3) Perfil conferido: a nota já nasce Conferida, com o tomador e a descrição digitados.
     const perfil = window._nfse.perfilPor[cl.id];
     const modelo = perfil && window._nfse.modelos.find(m => m.id === perfil.modelo_id);
-    if (perfil && perfil.conferido_em && modelo) {
+    if (portal) {
+      // Só registro: entra em Notas Fiscais como "Emitida pelo Portal" (travada) e na janela de envio pelo WhatsApp.
+      const nota = await api('nfse_emissoes', 'POST', { cliente_id: cl.id, envio_print_id: env[0].id, mes: mesSel, ano: anoSel, tomador_id: tomadorId,
+        c_trib_nac: modelo ? modelo.c_trib_nac : null, c_nbs: modelo ? modelo.c_nbs : null, descricao, valor, situacao: 'fora' });
+      if (Array.isArray(nota) && nota[0]) window._nfse.emissoes.push(nota[0]);
+      toast(`Registrada como emitida pelo Portal. Agora importe o PDF da nota na pasta de notas de ${cl.razao_social}.`, 'success');
+    } else if (perfil && perfil.conferido_em && modelo) {
       const nota = await api('nfse_emissoes', 'POST', { cliente_id: cl.id, envio_print_id: env[0].id, mes: mesSel, ano: anoSel, tomador_id: tomadorId,
         c_trib_nac: modelo.c_trib_nac, c_trib_mun: perfil.c_trib_mun || nfseCTribMunSugerido(perfil.c_mun, perfil.modelo_id) || null, c_nbs: modelo.c_nbs,
         p_tot_trib_sn: perfil.regime === 'MEI' ? null : modelo.p_tot_trib_sn,

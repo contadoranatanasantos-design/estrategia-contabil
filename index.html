@@ -3175,17 +3175,25 @@ const empresaCurtaNf = cl => (cl.razao_social || '').replace(/^[0-9.\-\/ ]+/, ''
 async function carregarNotasParaEnvio() {
   const [clientes, emitidas] = await Promise.all([
     api('clientes?select=id,razao_social,telefone'),
-    api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&situacao=eq.emitida&select=id,cliente_id,numero_nfse,emitida_em&order=emitida_em`)
+    api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&situacao=in.(emitida,fora)&select=id,cliente_id,numero_nfse,emitida_em,situacao&order=emitida_em`)
   ]);
   const lista = Array.isArray(emitidas) ? emitidas : [];
   const ids = [...new Set(lista.map(e => e.cliente_id))];
   const docs = ids.length ? await api(`documentos?tipo=eq.nf&cliente_id=in.(${ids.join(',')})&select=cliente_id,nome_arquivo,storage_path,mes,ano&order=nome_arquivo`) : [];
   const docsPor = {}, notasPor = {};
   for (const e of lista) {
+    docsPor[e.cliente_id] = docsPor[e.cliente_id] || [];
+    if (e.situacao === 'fora') {
+      // Emitida pelo Portal: o sistema não sabe o nome do arquivo; vai o que ela subiu na pasta de notas deste mês.
+      notasPor[e.cliente_id] = notasPor[e.cliente_id] || [];
+      for (const d of (Array.isArray(docs) ? docs : []))
+        // O XML fica só na pasta (o representante recebe o PDF e a declaração).
+        if (d.cliente_id === e.cliente_id && d.mes === mesSel && d.ano === anoSel && !/\.xml$/i.test(d.nome_arquivo) && !docsPor[d.cliente_id].some(x => x.storage_path === d.storage_path)) docsPor[d.cliente_id].push(d);
+      continue;
+    }
     const { mesDoc, anoDoc } = mesAnoNfse(e);
     const nomes = [nomePdfNfse(e), nomeDeclNfse(e)];
     (notasPor[e.cliente_id] = notasPor[e.cliente_id] || []).push(numeroNotaNfse(e));
-    docsPor[e.cliente_id] = docsPor[e.cliente_id] || [];
     for (const d of (Array.isArray(docs) ? docs : [])) {
       if (d.cliente_id === e.cliente_id && d.mes === mesDoc && d.ano === anoDoc && nomes.includes(d.nome_arquivo)
         && !docsPor[d.cliente_id].some(x => x.nome_arquivo === d.nome_arquivo)) docsPor[d.cliente_id].push(d);
@@ -3273,7 +3281,9 @@ function fecharFilaNotasWhats() {
 }
 
 function mensagemWhatsNf(cl) {
-  return msgWhatsNf()
+  const num = (window._filaNf.notasPor[cl.id] || []).join(' e ');
+  // Nota do Portal: o sistema não sabe o número; tira o "nº {numero}" para a frase não ficar quebrada.
+  return (num ? msgWhatsNf() : msgWhatsNf().replace(/\s*n[º°o]\.?\s*\{numero\}/gi, '').replace(/\{numero\}/g, ''))
     .replace(/\{empresa\}/g, empresaCurtaNf(cl))
     .replace(/\{numero\}/g, (window._filaNf.notasPor[cl.id] || []).join(' e '))
     .replace(/\{competencia\}/g, `${meses[mesSel]}/${anoSel}`);
@@ -3319,7 +3329,7 @@ function renderFilaNotasWhats() {
       const sit = feito ? '<span class="badge badge-success">enviado</span>'
         : !temPdf(cl) ? '<span style="color:var(--danger)">sem PDF na pasta (clique em Completar pasta)</span>'
         : tel(cl) ? '<span style="color:#9CA3AF">na fila</span>' : '<span style="color:var(--danger)">sem telefone</span>';
-      return `<tr><td style="${feito ? 'color:#9CA3AF' : ''}">${escaparTexto(cl.razao_social)}<div style="font-size:11px;color:#9CA3AF">NF ${escaparTexto((f.notasPor[cl.id] || []).join(', '))} · ${tem}</div></td>
+      return `<tr><td style="${feito ? 'color:#9CA3AF' : ''}">${escaparTexto(cl.razao_social)}<div style="font-size:11px;color:#9CA3AF">${(f.notasPor[cl.id] || []).length ? 'NF ' + escaparTexto(f.notasPor[cl.id].join(', ')) : 'emitida pelo Portal'} · ${tem}</div></td>
         <td style="font-size:12px">${sit}</td>
         <td style="text-align:right;white-space:nowrap">${temPdf(cl) ? `<button class="btn btn-sm" title="Baixar só a nota e a declaração deste cliente (para mandar por e-mail, por exemplo)" onclick="baixarNotasMesZip(this, '${cl.id}')"><i class="ti ti-download"></i></button>` : ''}
           ${feito && tel(cl) ? `<button class="btn btn-sm" onclick="abrirWhatsNotaNf('${cl.id}')">abrir de novo</button>` : ''}
@@ -7550,7 +7560,7 @@ async function renderNfseEmitir() {
       <div class="metric"><div class="metric-label">Conferidas</div><div class="metric-value">${conferidas.length}</div><div class="metric-sub">R$ ${valorNF(total(conferidas))}</div></div>
       <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Emitidas</div><div class="metric-value">${conta('emitida')}</div>${(() => {
         // Enviadas ao cliente (marcadas na janela "Enviar notas pelo WhatsApp", guardado neste computador).
-        const ids = [...new Set(emissoes.filter(e => e.situacao === 'emitida').map(e => e.cliente_id))];
+        const ids = [...new Set(emissoes.filter(e => e.situacao === 'emitida' || e.situacao === 'fora').map(e => e.cliente_id))];
         if (!ids.length) return '';
         let env = []; try { env = JSON.parse(localStorage.getItem(chaveEnviadasNf()) || '[]'); } catch (x) { env = []; }
         const enviadas = ids.filter(id => env.includes(id)).length, faltam = ids.length - enviadas;

@@ -6942,6 +6942,21 @@ const MSG_LEMBRETE_PRINT_PADRAO = 'Prezado Cliente, verificamos que até o momen
 function chaveEnviadosPrints(tipo = '') { return `links_print_${tipo === 'lembrete' ? 'lembretes' : 'enviados'}_${anoSel}_${mesSel}`; }
 function enviadosPrints(tipo = '') { try { return JSON.parse(localStorage.getItem(chaveEnviadosPrints(tipo)) || '{}'); } catch { return {}; } }
 function marcarEnviadoPrint(clienteId, tipo = '') { const m = enviadosPrints(tipo); m[clienteId] = new Date().toISOString(); localStorage.setItem(chaveEnviadosPrints(tipo), JSON.stringify(m)); }
+function desmarcarEnviadoPrint(clienteId, tipo = '') { const m = enviadosPrints(tipo); delete m[clienteId]; localStorage.setItem(chaveEnviadosPrints(tipo), JSON.stringify(m)); renderPrints(); }
+// Tira o link do cliente (ex.: ele manda os valores de outro jeito). Só sem print neste mês. Dá para criar de novo depois.
+async function excluirLinkPrint(clienteId) {
+  const cl = window._prints.lista.find(x => x.id === clienteId);
+  if ((window._prints.enviosPor[clienteId] || []).length) { toast('Este cliente já mandou print neste mês: não dá para excluir o link agora.', 'error'); return; }
+  if (!confirm(`Excluir o link de ${cl ? cl.razao_social : 'este cliente'}?
+
+O link para de funcionar e o cliente sai de "Faltam enviar" (vai para "Sem link"). Se precisar, é só clicar em "Criar link" de novo.`)) return;
+  const r = await api(`links_envio_print?cliente_id=eq.${clienteId}`, 'DELETE');
+  if (!Array.isArray(r) || !r.length) { toast('Não consegui excluir o link.', 'error'); return; }
+  delete window._prints.linkPor[clienteId];
+  for (const tipo of ['', 'lembrete']) { const m = enviadosPrints(tipo); delete m[clienteId]; localStorage.setItem(chaveEnviadosPrints(tipo), JSON.stringify(m)); }
+  toast('Link excluído. O cliente foi para "Sem link".', 'success');
+  renderPrints();
+}
 function faltamPrintIds(ids) { const { linkPor, enviosPor } = window._prints; return ids.filter(id => linkPor[id] && !enviosPor[id]); }
 
 function marcarPrintSel(clienteId, marcado) {
@@ -7071,6 +7086,7 @@ function renderPrints() {
              <button class="btn btn-sm" onclick="copiarLinkPrint('${cl.id}')" title="Copiar o link"><i class="ti ti-copy"></i> Copiar</button>
              <button class="btn btn-sm btn-success" onclick="whatsLinkPrint('${cl.id}')" title="Abrir o WhatsApp com a mensagem e o link"><i class="ti ti-brand-whatsapp"></i> Enviar</button>
              <button class="btn btn-sm" onclick="gerarLinkPrint('${cl.id}', true)" title="Gerar um link novo (o antigo para de funcionar)"><i class="ti ti-refresh"></i></button>
+             ${env.length ? '' : `<button class="btn btn-sm" style="color:var(--danger)" onclick="excluirLinkPrint('${cl.id}')" title="Excluir o link deste cliente (ex.: ele manda os valores de outro jeito). Ele vai para &quot;Sem link&quot; e sai de &quot;Faltam enviar&quot;."><i class="ti ti-link-off"></i></button>`}
            </div>`
         : `<button class="btn btn-sm btn-navy" onclick="gerarLinkPrint('${cl.id}', false)"><i class="ti ti-link-plus"></i> Criar link</button>`;
       const colEnvio = env.length ? env.map(e => `
@@ -7086,7 +7102,7 @@ function renderPrints() {
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
             ${window._prints.nfseOk && confPrintPendente(e) ? `<button class="btn btn-sm btn-success" onclick="irConferirPrint('${e.id}')"><i class="ti ti-checks"></i> Conferir</button>` : ''}
             ${window._prints.nfseOk && confNotaDoPrint(e)?.situacao === 'conferida' ? '<span class="badge badge-success" title="Já está pronta na tela Notas Fiscais">Conferida</span>' : ''}
-            <button class="btn btn-sm" onclick="verPrint('${e.id}')"><i class="ti ti-eye"></i> Ver print</button>
+            ${e.storage_path ? `<button class="btn btn-sm" onclick="verPrint('${e.id}')"><i class="ti ti-eye"></i> Ver print</button>` : '<span class="badge" title="Valor lançado pelo escritório, sem print">lançado à mão</span>'}
             <button class="btn btn-sm" onclick="copiarDescricaoPrint('${e.id}')" title="Copia as 3 linhas para colar na descrição do serviço"><i class="ti ti-clipboard-text"></i> Copiar descrição</button>
             ${e.status === 'emitida'
               ? `<button class="btn btn-sm" onclick="marcarPrintEmitida('${e.id}', false)"><i class="ti ti-arrow-back-up"></i> Desfazer</button>`
@@ -7094,10 +7110,11 @@ function renderPrints() {
             <button class="btn btn-sm btn-danger" onclick="excluirPrint('${e.id}')" title="Apagar este envio"><i class="ti ti-trash"></i></button>
           </div>
         </div>`).join('')
-        : `<span style="font-size:12px;color:#9CA3AF">${link ? 'Ainda não enviou' : '—'}</span>`;
+        : `<span style="font-size:12px;color:#9CA3AF">${link ? 'Ainda não enviou' : '—'}</span>
+           ${window._prints.nfseOk ? `<button class="btn btn-sm" style="margin-left:8px" onclick="abrirLancarValorPrint('${cl.id}')" title="O cliente mandou o valor por fora (e-mail, calculadora...): digite aqui e a nota vai para Notas Fiscais"><i class="ti ti-pencil-plus"></i> Lançar valor</button>` : ''}`;
       const abertoEm = enviadosMes[cl.id];
       const lembreteEm = !env.length && lembretesMes[cl.id];
-      return `<tr><td><input type="checkbox" ${window._prints.sel.has(cl.id) ? 'checked' : ''} onchange="marcarPrintSel('${cl.id}', this.checked)"></td><td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>${cl.telefone ? '' : '<div style="font-size:11px;color:var(--danger)">sem telefone no cadastro</div>'}</td><td>${colLink}${abertoEm && link ? `<div style="font-size:11px;color:#059669;margin-top:4px"><i class="ti ti-brand-whatsapp"></i> link enviado ${new Date(abertoEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>` : ''}${lembreteEm && link ? `<div style="font-size:11px;color:#B45309;margin-top:2px"><i class="ti ti-bell"></i> lembrete enviado ${new Date(lembreteEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>` : ''}</td><td>${colEnvio}</td></tr>`;
+      return `<tr><td><input type="checkbox" ${window._prints.sel.has(cl.id) ? 'checked' : ''} onchange="marcarPrintSel('${cl.id}', this.checked)"></td><td><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>${cl.telefone ? '' : '<div style="font-size:11px;color:var(--danger)">sem telefone no cadastro</div>'}</td><td>${colLink}${abertoEm && link ? `<div style="font-size:11px;color:#059669;margin-top:4px"><i class="ti ti-brand-whatsapp"></i> link enviado ${new Date(abertoEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} <a href="#" style="color:#6B7280;margin-left:4px" title="Não mandei: desfazer" onclick="event.preventDefault();desmarcarEnviadoPrint('${cl.id}')">desfazer</a></div>` : ''}${lembreteEm && link ? `<div style="font-size:11px;color:#B45309;margin-top:2px"><i class="ti ti-bell"></i> lembrete enviado ${new Date(lembreteEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>` : ''}</td><td>${colEnvio}</td></tr>`;
     }).join('')}</tbody></table>`;
 }
 
@@ -7350,6 +7367,102 @@ async function desfazerConferenciaPrint(envId) {
   const nota = env && confNotaDoPrint(env);
   if (!nota) return;
   if (await atualizarNotaNfse(nota.id, { situacao: 'preparada', conferida_em: null })) renderPrints();
+}
+
+// ---- LANÇAR VALOR SEM LINK (clientes fora do padrão do Atacadão: Meta, Andrade, Novo Atacarejo...) ----
+// O cliente manda o valor por fora (print de e-mail, calculadora...). Ela digita valor e descrição aqui, anexa o que
+// ele mandou (opcional), e a nota vai para Notas Fiscais. "Salvar e conferir" deixa a nota Conferida; emitir continua
+// sendo o clique dela em Emitir.
+function abrirLancarValorPrint(clienteId) {
+  const p = window._prints, cl = p.lista.find(c => c.id === clienteId);
+  if (!cl) return;
+  if (!p.nfseOk) { toast('A parte de Notas Fiscais ainda não está pronta no banco.', 'error'); return; }
+  const { perfilPor, tomadores } = window._nfse;
+  const perfil = perfilPor[clienteId] || {};
+  const tomId = perfil.tomador_padrao_id || '';
+  window._lancarValor = { clienteId, descManual: false };
+  if (!document.getElementById('ov-lancar-valor')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-lancar-valor" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:560px;max-height:92vh;overflow-y:auto" id="lancar-valor"></div></div>`);
+  document.getElementById('lancar-valor').innerHTML = `
+    <div class="modal-title">Lançar valor — ${escaparTexto(cl.razao_social)}</div>
+    <div class="modal-sub">Para quem manda o valor por fora (e-mail, calculadora...). A nota vai para a tela <strong>Notas Fiscais</strong>; emitir continua sendo com você.</div>
+    ${perfil.conferido_em ? '' : '<div style="background:#FEF3C7;color:#92400E;border-radius:8px;padding:8px 12px;font-size:12.5px;margin-bottom:10px"><i class="ti ti-alert-triangle"></i> O <strong>perfil da nota</strong> deste cliente ainda não foi conferido (Notas Fiscais → Perfis). O valor fica guardado e a nota aparece depois que você conferir o perfil.</div>'}
+    <div class="field"><label>Valor da nota (R$)</label><input id="lv-valor" inputmode="decimal" placeholder="0,00" style="font-size:18px;font-weight:600" oninput="atualizarDescLancarValor()"></div>
+    <div class="field"><label>Tomador (quem paga a comissão)</label>
+      <select id="lv-tomador" onchange="atualizarDescLancarValor(true)">
+        ${tomId ? '' : '<option value="">— escolha o tomador —</option>'}
+        ${tomadores.map(t => `<option value="${t.id}" ${t.id === tomId ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}
+      </select>
+      <div style="font-size:11px;color:#6B7280;margin-top:3px">Não achou a empresa? Cadastre em Notas Fiscais → Tomadores.</div></div>
+    <div class="field"><label>Descrição do serviço</label><textarea id="lv-desc" rows="4" oninput="window._lancarValor.descManual=true"></textarea></div>
+    <div class="field"><label>O que o cliente mandou (opcional: print, e-mail, foto da calculadora)</label><input type="file" id="lv-arquivo" accept="image/*,application/pdf"></div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+      <button class="btn" onclick="document.getElementById('ov-lancar-valor').classList.remove('show')">Cancelar</button>
+      <button class="btn btn-success" id="lv-salvar" onclick="salvarLancarValorPrint()"><i class="ti ti-circle-check"></i> Salvar e conferir</button>
+    </div>`;
+  document.getElementById('ov-lancar-valor').classList.add('show');
+  atualizarDescLancarValor(true);
+  setTimeout(() => document.getElementById('lv-valor')?.focus(), 50);
+}
+function valorLancarValor() {
+  const t = String(document.getElementById('lv-valor')?.value || '').replace(/[^\d,.-]/g, '');
+  const n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t);
+  return isNaN(n) ? 0 : Math.round(n * 100) / 100;
+}
+// A descrição segue o tomador (texto padrão dele) até ela escrever algo à mão.
+function atualizarDescLancarValor(trocouTomador) {
+  const st = window._lancarValor, box = document.getElementById('lv-desc');
+  if (!st || !box || (st.descManual && !trocouTomador)) return;
+  if (st.descManual && trocouTomador && !confirm('Trocar a descrição pelo texto padrão deste tomador?')) return;
+  const tom = window._nfse.tomadores.find(t => t.id === document.getElementById('lv-tomador').value);
+  const v = valorLancarValor();
+  box.value = nfseDescricao(tom, { comissao: v, premio: 0, total: v }, mesSel, anoSel);
+  st.descManual = false;
+}
+
+async function salvarLancarValorPrint() {
+  const st = window._lancarValor, p = window._prints;
+  const cl = p.lista.find(c => c.id === st.clienteId);
+  const valor = valorLancarValor();
+  const tomadorId = document.getElementById('lv-tomador').value;
+  const descricao = document.getElementById('lv-desc').value.trim();
+  const arquivo = document.getElementById('lv-arquivo').files[0];
+  if (!(valor > 0)) { toast('Digite o valor da nota.', 'error'); return; }
+  if (!tomadorId) { toast('Escolha o tomador.', 'error'); return; }
+  if (!descricao) { toast('Escreva a descrição do serviço.', 'error'); return; }
+  if (!confirm(`Confere?\n\n${cl.razao_social}\nValor: R$ ${valorNF(valor)}\n\n${descricao}`)) return;
+  const btn = document.getElementById('lv-salvar'); btn.disabled = true;
+  try {
+    // 1) O que o cliente mandou fica guardado junto (opcional).
+    let storage_path = null, nome_arquivo = null;
+    if (arquivo) {
+      storage_path = `escritorio/${cl.id}/${Date.now()}-${sanitizarNomeArquivo(arquivo.name)}`;
+      const up = await storageFetch(`/object/prints-comissao/${storage_path}`, { method: 'POST', headers: { 'Content-Type': arquivo.type || 'application/octet-stream' }, body: arquivo });
+      if (!up.ok) throw new Error('não consegui guardar o arquivo anexado');
+      nome_arquivo = arquivo.name;
+    }
+    // 2) Entra como um "print" do mês, lançado pelo escritório.
+    const env = await api('envios_print', 'POST', { cliente_id: cl.id, mes: mesSel, ano: anoSel, comissao: valor, premio: 0, total: valor,
+      observacao: 'Lançado pelo escritório (o cliente mandou o valor por fora)', storage_path, nome_arquivo, status: 'recebido' });
+    if (!Array.isArray(env) || !env[0]) throw new Error('não consegui salvar o valor');
+    (p.enviosPor[cl.id] = p.enviosPor[cl.id] || []).push(env[0]);
+    window._nfse.envios.push(env[0]);
+    // 3) Perfil conferido: a nota já nasce Conferida, com o tomador e a descrição digitados.
+    const perfil = window._nfse.perfilPor[cl.id];
+    const modelo = perfil && window._nfse.modelos.find(m => m.id === perfil.modelo_id);
+    if (perfil && perfil.conferido_em && modelo) {
+      const nota = await api('nfse_emissoes', 'POST', { cliente_id: cl.id, envio_print_id: env[0].id, mes: mesSel, ano: anoSel, tomador_id: tomadorId,
+        c_trib_nac: modelo.c_trib_nac, c_trib_mun: perfil.c_trib_mun || nfseCTribMunSugerido(perfil.c_mun, perfil.modelo_id) || null, c_nbs: modelo.c_nbs,
+        p_tot_trib_sn: perfil.regime === 'MEI' ? null : modelo.p_tot_trib_sn,
+        descricao, valor, situacao: 'conferida', conferida_em: new Date().toISOString() });
+      if (Array.isArray(nota) && nota[0]) window._nfse.emissoes.push(nota[0]);
+      toast(`Valor lançado e conferido: a nota de ${cl.razao_social} está pronta em Notas Fiscais.`, 'success');
+    } else {
+      toast('Valor guardado. Confira o perfil da nota deste cliente (Notas Fiscais → Perfis) e ajuste a descrição lá antes de emitir.', 'success');
+    }
+    document.getElementById('ov-lancar-valor').classList.remove('show');
+    renderPrints();
+  } catch (x) { toast('Não consegui: ' + x.message, 'error'); }
+  finally { btn.disabled = false; }
 }
 
 function irConferirPrint(envId) {

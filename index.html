@@ -3329,7 +3329,7 @@ function renderFilaNotasWhats() {
       const sit = feito ? '<span class="badge badge-success">enviado</span>'
         : !temPdf(cl) ? '<span style="color:var(--danger)">sem PDF na pasta (clique em Completar pasta)</span>'
         : tel(cl) ? '<span style="color:#9CA3AF">na fila</span>' : '<span style="color:var(--danger)">sem telefone</span>';
-      return `<tr><td style="${feito ? 'color:#9CA3AF' : ''}">${escaparTexto(cl.razao_social)}<div style="font-size:11px;color:#9CA3AF">${(f.notasPor[cl.id] || []).length ? 'NF ' + escaparTexto(f.notasPor[cl.id].join(', ')) : 'emitida pelo Portal'} · ${tem}</div></td>
+      return `<tr><td style="${feito ? 'color:#9CA3AF' : ''}">${escaparTexto(cl.razao_social)}<div style="font-size:11px;color:#9CA3AF">${(f.notasPor[cl.id] || []).length ? 'NF ' + escaparTexto(f.notasPor[cl.id].join(', ')) : 'emitida fora do sistema'} · ${tem}</div></td>
         <td style="font-size:12px">${sit}</td>
         <td style="text-align:right;white-space:nowrap">${temPdf(cl) ? `<button class="btn btn-sm" title="Baixar só a nota e a declaração deste cliente (para mandar por e-mail, por exemplo)" onclick="baixarNotasMesZip(this, '${cl.id}')"><i class="ti ti-download"></i></button>` : ''}
           ${feito && tel(cl) ? `<button class="btn btn-sm" onclick="abrirWhatsNotaNf('${cl.id}')">abrir de novo</button>` : ''}
@@ -6913,6 +6913,7 @@ async function pagPrints() {
       </div>
     </div>
     <div class="grid-4" id="prints-metricas"></div>
+    <div id="prints-resumo"></div>
     <div class="card">
       <div class="card-header"><div class="card-title">Mensagem que vai junto com o link (WhatsApp)</div></div>
       <div class="card-body">
@@ -7044,7 +7045,8 @@ function renderPrints() {
   const comLink = lista.filter(cl => linkPor[cl.id]);
   const enviaram = lista.filter(cl => enviosPor[cl.id]);
   const faltam = comLink.filter(cl => !enviosPor[cl.id]);
-  const semLink = lista.filter(cl => !linkPor[cl.id]);
+  // "Sem link" = não tem link E nada lançado (quem foi pelo Lançar valor já está em outra parte da conta).
+  const semLink = lista.filter(cl => !linkPor[cl.id] && !enviosPor[cl.id]);
   const emitidas = enviaram.filter(cl => enviosPor[cl.id].every(e => e.status === 'emitida'));
   const todosEnvios = Object.values(enviosPor).flat();
   const paraConferir = window._prints.nfseOk ? todosEnvios.filter(confPrintPendente) : [];
@@ -7053,8 +7055,19 @@ function renderPrints() {
     <div class="metric"><div class="metric-label">Enviaram em ${meses[mesSel]}</div><div class="metric-value">${enviaram.length}</div>${window._prints.nfseOk ? `<div class="metric-sub">${todosEnvios.length - paraConferir.length} conferido(s) · <strong style="color:${paraConferir.length ? '#B45309' : '#059669'}">${paraConferir.length} falta(m) conferir</strong></div>` : ''}</div>
     <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Faltam enviar</div><div class="metric-value">${faltam.length}</div><div class="metric-sub">têm link e não mandaram</div></div>
     <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Notas já emitidas</div><div class="metric-value">${emitidas.length}</div><div class="metric-sub">de ${enviaram.length} que enviaram</div></div>`;
+  // A conta fecha: cada cliente da lista está em UMA só parte (emitida + falta emitir + esperando o print + sem nada = total).
+  const faltaEmitirN = enviaram.length - emitidas.length;
+  const parte = (filtro, cor, icone, n, rot) => `<span onclick="filtroPrints='${filtro}';renderPrints()" style="cursor:pointer;white-space:nowrap;color:${cor}"><i class="ti ${icone}"></i> <strong>${n}</strong> ${rot}</span>`;
+  document.getElementById('prints-resumo').innerHTML = `<div class="card"><div class="card-body" style="font-size:13.5px;display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center;padding:12px 16px">
+    <span>Dos <strong>${lista.length}</strong> clientes da tarefa de ${meses[mesSel]}:</span>
+    ${parte('emitidas', '#059669', 'ti-circle-check', emitidas.length, 'nota emitida')} <span style="color:#9CA3AF">+</span>
+    ${parte('pendentes', '#B45309', 'ti-hourglass', faltaEmitirN, 'falta emitir (já tenho o valor)')} <span style="color:#9CA3AF">+</span>
+    ${parte('faltam', '#2563EB', 'ti-send', faltam.length, 'esperando o print do cliente')} <span style="color:#9CA3AF">+</span>
+    ${parte('semlink', '#DC2626', 'ti-alert-triangle', semLink.length, 'sem link e sem valor lançado')}
+    <span style="color:#9CA3AF">= ${emitidas.length + faltaEmitirN + faltam.length + semLink.length}</span>
+  </div></div>`;
   const faltaConferir = window._prints.nfseOk ? enviaram.filter(cl => enviosPor[cl.id].some(confPrintPendente)) : [];
-  const filtros = [['todos', 'Todos', lista.length], ['enviaram', 'Enviaram', enviaram.length], ...(window._prints.nfseOk ? [['faltaconferir', 'Enviaram e falta conferir', faltaConferir.length]] : []), ['faltam', 'Faltam enviar', faltam.length], ['pendentes', 'Falta emitir a nota', enviaram.length - emitidas.length], ['semlink', 'Sem link', semLink.length]];
+  const filtros = [['todos', 'Todos', lista.length], ['enviaram', 'Enviaram', enviaram.length], ...(window._prints.nfseOk ? [['faltaconferir', 'Enviaram e falta conferir', faltaConferir.length]] : []), ['faltam', 'Faltam enviar', faltam.length], ['pendentes', 'Falta emitir a nota', enviaram.length - emitidas.length], ['emitidas', 'Nota emitida', emitidas.length], ['semlink', 'Sem link e sem valor', semLink.length]];
   document.getElementById('prints-filtros').innerHTML = (window._prints.nfseOk
     ? `<button class="btn btn-sm ${filtroPrints === 'conferir' ? 'btn-navy' : ''}" style="${filtroPrints !== 'conferir' && paraConferir.length ? 'background:#16A34A;color:#fff;border-color:#16A34A' : ''}" onclick="filtroPrints='conferir';renderPrints()"><i class="ti ti-checks"></i> Conferir valores (${paraConferir.length})</button>` : '') +
     filtros.map(([id, rot, n]) =>
@@ -7068,7 +7081,8 @@ function renderPrints() {
     if (filtroPrints === 'faltaconferir') return env && env.some(confPrintPendente);
     if (filtroPrints === 'faltam') return linkPor[cl.id] && !env;
     if (filtroPrints === 'pendentes') return env && env.some(e => e.status !== 'emitida');
-    if (filtroPrints === 'semlink') return !linkPor[cl.id];
+    if (filtroPrints === 'emitidas') return env && env.every(e => e.status === 'emitida');
+    if (filtroPrints === 'semlink') return !linkPor[cl.id] && !env;
     return true;
   });
   window._prints.visiveis = linhas.map(cl => cl.id);
@@ -7396,8 +7410,8 @@ function abrirLancarValorPrint(clienteId) {
     <div class="field"><label>Descrição do serviço</label><textarea id="lv-desc" rows="4" oninput="window._lancarValor.descManual=true"></textarea></div>
     <div class="field"><label>O que o cliente mandou (opcional: print, e-mail, foto da calculadora)</label><input type="file" id="lv-arquivo" accept="image/*,application/pdf"></div>
     <label style="display:flex;gap:8px;align-items:flex-start;background:#F8F9FB;border-radius:8px;padding:10px 12px;font-size:13px;cursor:pointer;margin-bottom:6px">
-      <input type="checkbox" id="lv-portal" style="margin-top:2px" onchange="document.getElementById('lv-salvar-txt').textContent=this.checked?'Salvar como emitida pelo Portal':'Salvar e conferir'">
-      <span><strong>Já emiti esta nota pelo Portal</strong> (cliente sem certificado ou com certificado vencido). O sistema só registra: a nota fica <em>Emitida pelo Portal</em> e nunca é emitida de novo. Depois importe o PDF na pasta de notas dele.</span></label>
+      <input type="checkbox" id="lv-portal" style="margin-top:2px" onchange="document.getElementById('lv-salvar-txt').textContent=this.checked?'Salvar como emitida fora do sistema':'Salvar e conferir'">
+      <span><strong>Já emiti esta nota fora do sistema</strong> (à mão no Portal Nacional, GISS Online ou outro site da prefeitura: cliente sem certificado, certificado vencido...). O sistema só registra: a nota fica <em>Emitida fora do sistema</em> e nunca é emitida de novo. Depois importe o PDF na pasta de notas dele.</span></label>
     <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
       <button class="btn" onclick="document.getElementById('ov-lancar-valor').classList.remove('show')">Cancelar</button>
       <button class="btn btn-success" id="lv-salvar" onclick="salvarLancarValorPrint()"><i class="ti ti-circle-check"></i> <span id="lv-salvar-txt">Salvar e conferir</span></button>
@@ -7433,7 +7447,7 @@ async function salvarLancarValorPrint() {
   if (!tomadorId) { toast('Escolha o tomador.', 'error'); return; }
   if (!descricao) { toast('Escreva a descrição do serviço.', 'error'); return; }
   const portal = document.getElementById('lv-portal').checked;
-  if (!confirm(`${portal ? 'Registrar como JÁ EMITIDA pelo Portal' : 'Confere'}?\n\n${cl.razao_social}\nValor: R$ ${valorNF(valor)}\n\n${descricao}`)) return;
+  if (!confirm(`${portal ? 'Registrar como JÁ EMITIDA fora do sistema' : 'Confere'}?\n\n${cl.razao_social}\nValor: R$ ${valorNF(valor)}\n\n${descricao}`)) return;
   const btn = document.getElementById('lv-salvar'); btn.disabled = true;
   try {
     // 1) O que o cliente mandou fica guardado junto (opcional).
@@ -7446,7 +7460,7 @@ async function salvarLancarValorPrint() {
     }
     // 2) Entra como um "print" do mês, lançado pelo escritório.
     const env = await api('envios_print', 'POST', { cliente_id: cl.id, mes: mesSel, ano: anoSel, comissao: valor, premio: 0, total: valor,
-      observacao: portal ? 'Lançado pelo escritório: nota emitida pelo Portal' : 'Lançado pelo escritório (o cliente mandou o valor por fora)', storage_path, nome_arquivo, status: portal ? 'emitida' : 'recebido' });
+      observacao: portal ? 'Lançado pelo escritório: nota emitida fora do sistema' : 'Lançado pelo escritório (o cliente mandou o valor por fora)', storage_path, nome_arquivo, status: portal ? 'emitida' : 'recebido' });
     if (!Array.isArray(env) || !env[0]) throw new Error('não consegui salvar o valor');
     (p.enviosPor[cl.id] = p.enviosPor[cl.id] || []).push(env[0]);
     window._nfse.envios.push(env[0]);
@@ -7458,7 +7472,7 @@ async function salvarLancarValorPrint() {
       const nota = await api('nfse_emissoes', 'POST', { cliente_id: cl.id, envio_print_id: env[0].id, mes: mesSel, ano: anoSel, tomador_id: tomadorId,
         c_trib_nac: modelo ? modelo.c_trib_nac : null, c_nbs: modelo ? modelo.c_nbs : null, descricao, valor, situacao: 'fora' });
       if (Array.isArray(nota) && nota[0]) window._nfse.emissoes.push(nota[0]);
-      toast(`Registrada como emitida pelo Portal. Agora importe o PDF da nota na pasta de notas de ${cl.razao_social}.`, 'success');
+      toast(`Registrada como emitida fora do sistema. Agora importe o PDF da nota na pasta de notas de ${cl.razao_social}.`, 'success');
     } else if (perfil && perfil.conferido_em && modelo) {
       const nota = await api('nfse_emissoes', 'POST', { cliente_id: cl.id, envio_print_id: env[0].id, mes: mesSel, ano: anoSel, tomador_id: tomadorId,
         c_trib_nac: modelo.c_trib_nac, c_trib_mun: perfil.c_trib_mun || nfseCTribMunSugerido(perfil.c_mun, perfil.modelo_id) || null, c_nbs: modelo.c_nbs,
@@ -7610,7 +7624,7 @@ function renderNfse() {
 }
 
 // ===== Emitir notas do mês: prévia a partir do print, conferência, teste e emissão =====
-const NFSE_SIT = { preparada: ['badge-warning', 'Falta conferir'], conferida: ['badge-info', 'Conferida'], enviando: ['badge-navy', 'Enviando...'], emitida: ['badge-success', 'Emitida'], erro: ['badge-danger', 'Erro'], fora: ['badge-success', 'Emitida pelo Portal'] };
+const NFSE_SIT = { preparada: ['badge-warning', 'Falta conferir'], conferida: ['badge-info', 'Conferida'], enviando: ['badge-navy', 'Enviando...'], emitida: ['badge-success', 'Emitida'], erro: ['badge-danger', 'Erro'], fora: ['badge-info', 'Emitida fora do sistema'] };
 function nfseMesAnterior(mes, ano) { const m = (mes + 11) % 12; return `${meses[m].toLowerCase()} de ${mes === 0 ? ano - 1 : ano}`; }
 function nfseDescricao(tom, envio, mes, ano) {
   if (!tom) return '';
@@ -7685,7 +7699,7 @@ async function renderNfseEmitir() {
         // Total de notas emitidas no mês e quanto somam; depois, separado: pelo sistema e fora do sistema (Portal).
         const sis = emissoes.filter(e => e.situacao === 'emitida' || e.situacao === 'enviando'), fora = emissoes.filter(e => e.situacao === 'fora');
         return `<div class="metric-value">${sis.length + fora.length}</div><div class="metric-sub" style="font-weight:600">R$ ${valorNF(total(sis) + total(fora))}</div>
-          <div style="font-size:11.5px;color:#6B7280;margin-top:4px;line-height:1.5">Pelo sistema: <strong>${sis.length}</strong> · R$ ${valorNF(total(sis))}<br>Fora do sistema (Portal): <strong>${fora.length}</strong> · R$ ${valorNF(total(fora))}</div>`;
+          <div style="font-size:11.5px;color:#6B7280;margin-top:4px;line-height:1.5">Pelo sistema: <strong>${sis.length}</strong> · R$ ${valorNF(total(sis))}<br>Fora do sistema (à mão): <strong>${fora.length}</strong> · R$ ${valorNF(total(fora))}</div>`;
       })()}${(() => {
         // Enviadas ao cliente (marcadas na janela "Enviar notas pelo WhatsApp", guardado neste computador).
         const ids = [...new Set(emissoes.filter(e => e.situacao === 'emitida' || e.situacao === 'fora').map(e => e.cliente_id))];
@@ -7785,7 +7799,7 @@ function cartaoNotaNfse(e) {
 // O "espelho" do print ao lado da nota: ela compara sem abrir outra aba.
 // A trava continua: o botão Conferido só aparece depois que a imagem do print carregou na tela.
 function htmlConferirNfse(e, env) {
-  if (e.situacao === 'fora') return '<span style="font-size:12px;color:#6B7280">Marcada como emitida pelo Portal (em Prints de Comissão). O sistema não emite esta.</span>';
+  if (e.situacao === 'fora') return '<span style="font-size:12px;color:#6B7280">Emitida <strong>fora do sistema</strong> (à mão no Portal ou no site da prefeitura) e marcada em Prints de Comissão. O sistema não emite esta; o PDF é o que você importou na pasta de notas.</span>';
   if (['enviando', 'emitida'].includes(e.situacao)) return '';
   if (!e.tomador_id) return '<span style="font-size:12px;color:#92400E">Escolha o tomador para conferir e testar.</span>';
   if (e.situacao === 'conferida') return `<span style="display:inline-flex;gap:8px;align-items:center"><span class="badge badge-success" style="font-size:13px;padding:5px 10px"><i class="ti ti-check"></i> Conferida</span><button class="btn btn-sm" onclick="conferirNotaNfse('${e.id}', false)" title="Voltar para falta conferir">Desfazer</button></span>`;

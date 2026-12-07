@@ -7242,7 +7242,7 @@ function confImpedimento(env) {
 function htmlConfTrava(env) {
   const imp = confImpedimento(env);
   if (imp) return `<div style="font-size:12.5px;color:#92400E;background:#FEF3C7;border-radius:8px;padding:8px 10px">${imp}</div>`;
-  if (!nfsePrintVisto(env.id)) return `<span style="font-size:12px;color:#92400E"><i class="ti ti-lock"></i> O botão Conferido libera quando o print aparecer ao lado.</span>`;
+  if (!nfsePrintOk(env)) return `<span style="font-size:12px;color:#92400E"><i class="ti ti-lock"></i> O botão Conferido libera quando o print aparecer ao lado.</span>`;
   return `<button class="btn btn-success" style="font-size:15px;padding:10px 22px" onclick="conferirPrint('${env.id}')"><i class="ti ti-check"></i> Conferido</button>`;
 }
 
@@ -7338,7 +7338,7 @@ async function abrirPdfConfPrint(envId) {
 async function conferirPrint(envId) {
   const env = acharEnvioPrint(envId);
   if (!env) return;
-  if (!nfsePrintVisto(envId)) { toast('Espere o print aparecer ao lado antes de conferir.', 'error'); return; }
+  if (!nfsePrintOk(env)) { toast('Espere o print aparecer ao lado antes de conferir.', 'error'); return; }
   const v = id => numBR(document.getElementById(`conf-${id}-${envId}`).value);
   const c = v('c'), pr = v('p'), t = v('t');
   if (isNaN(c) || isNaN(pr) || !(t > 0)) { toast('Preencha comissão, prêmio e total com números (o total maior que zero).', 'error'); return; }
@@ -7776,7 +7776,7 @@ function cartaoNotaNfse(e) {
       ${e.erro ? `<div style="margin-top:8px;background:#FEE2E2;color:#991B1B;border-radius:8px;padding:8px 12px;font-size:12.5px"><strong>A Receita (ou o sistema) apontou:</strong> ${escaparTexto(e.erro)}${/E0314/.test(e.erro) ? `<div style="margin-top:6px;color:#7F1D1D"><strong>O que fazer:</strong> o código municipal <b>${escaparTexto(e.c_trib_mun || '')}</b> não existe no município do cliente. Abra a aba <b>Perfis dos clientes</b>, clique neste cliente, <b>apague o campo do código de tributação municipal</b> (deixe em branco), clique em <b>Perfil conferido</b> e volte aqui para emitir de novo.</div>` : ''}</div>` : ''}
       <div id="nfse-teste-${e.id}"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
-        ${env ? `<button class="btn btn-sm ${nfsePrintVisto(env.id) ? '' : 'btn-navy'}" onclick="verPrintNfse('${env.id}')"><i class="ti ti-eye"></i> Ver print${nfsePrintVisto(env.id) ? ' <i class="ti ti-check" style="color:var(--success)"></i>' : ''}</button>` : '<span style="font-size:12px;color:var(--danger)">print apagado: não dá para conferir</span>'}
+        ${nfseLancadoAMao(env) ? '<span class="badge" title="Valor lançado pelo escritório, sem print">lançado à mão: confira o valor e a descrição</span>' : env ? `<button class="btn btn-sm ${nfsePrintVisto(env.id) ? '' : 'btn-navy'}" onclick="verPrintNfse('${env.id}')"><i class="ti ti-eye"></i> Ver print${nfsePrintVisto(env.id) ? ' <i class="ti ti-check" style="color:var(--success)"></i>' : ''}</button>` : '<span style="font-size:12px;color:var(--danger)">print apagado: não dá para conferir</span>'}
         <span id="nfse-trava-${e.id}" style="margin-left:auto">${htmlConferirNfse(e, env)}</span>
         ${travada || !e.tomador_id ? '' : `<button class="btn btn-sm" onclick="testarNotaNfse('${e.id}')"><i class="ti ti-flask"></i> Testar na Receita</button>`}
         ${NFSE_PRODUCAO_LIBERADA && !travada ? `<button class="btn btn-sm btn-success" ${e.situacao === 'conferida' || e.situacao === 'erro' ? '' : 'disabled style="opacity:.5"'} onclick="emitirNotaNfse('${e.id}')"><i class="ti ti-send"></i> Emitir</button>` : ''}
@@ -7803,8 +7803,8 @@ function htmlConferirNfse(e, env) {
   if (['enviando', 'emitida'].includes(e.situacao)) return '';
   if (!e.tomador_id) return '<span style="font-size:12px;color:#92400E">Escolha o tomador para conferir e testar.</span>';
   if (e.situacao === 'conferida') return `<span style="display:inline-flex;gap:8px;align-items:center"><span class="badge badge-success" style="font-size:13px;padding:5px 10px"><i class="ti ti-check"></i> Conferida</span><button class="btn btn-sm" onclick="conferirNotaNfse('${e.id}', false)" title="Voltar para falta conferir">Desfazer</button></span>`;
-  if (!env || !nfsePrintVisto(env.id)) return `<span style="font-size:12px;color:#92400E"><i class="ti ti-lock"></i> O botão Conferido libera quando o print aparecer ao lado.</span>`;
-  return `<button class="btn btn-success" style="font-size:14px;padding:8px 18px" onclick="conferirNotaNfse('${e.id}', true)"><i class="ti ti-check"></i> Conferido (valor igual ao print)</button>`;
+  if (!nfsePrintOk(env)) return `<span style="font-size:12px;color:#92400E"><i class="ti ti-lock"></i> O botão Conferido libera quando o print aparecer ao lado.</span>`;
+  return `<button class="btn btn-success" style="font-size:14px;padding:8px 18px" onclick="conferirNotaNfse('${e.id}', true)"><i class="ti ti-check"></i> ${nfseLancadoAMao(env) ? 'Conferido (valor e descrição certos)' : 'Conferido (valor igual ao print)'}</button>`;
 }
 
 function colunaPrintNfse(e, env) {
@@ -7886,6 +7886,9 @@ async function verPrintNfse(envioId) {
 }
 function nfsePrintsVistos() { try { return JSON.parse(localStorage.getItem('nfse_prints_vistos') || '{}'); } catch { return {}; } }
 function nfsePrintVisto(envioId) { return !!nfsePrintsVistos()[envioId]; }
+// Lançado à mão (Lançar valor sem anexo): não há print para abrir; o valor foi digitado por ela.
+function nfseLancadoAMao(env) { return !!env && !env.storage_path; }
+function nfsePrintOk(env) { return !!env && (nfseLancadoAMao(env) || nfsePrintVisto(env.id)); }
 function acharNotaNfse(id) { return window._nfse.emissoes.find(x => x.id === id); }
 async function atualizarNotaNfse(id, dados) {
   const res = await api(`nfse_emissoes?id=eq.${id}&situacao=in.(preparada,conferida,erro)`, 'PATCH', dados);
@@ -7909,7 +7912,7 @@ async function conferirNotaNfse(id, sim) {
   const e = acharNotaNfse(id);
   const tom = window._nfse.tomadores.find(t => t.id === e.tomador_id);
   if (sim && !tom) { toast('Escolha o tomador antes de conferir.', 'error'); renderNfseEmitir(); return; }
-  if (sim && !(e.envio_print_id && nfsePrintVisto(e.envio_print_id))) { toast('Abra o print desta nota (Ver print) antes de conferir.', 'error'); renderNfseEmitir(); return; }
+  if (sim && !nfsePrintOk(window._nfse.envios.find(x => x.id === e.envio_print_id))) { toast('Abra o print desta nota (Ver print) antes de conferir.', 'error'); renderNfseEmitir(); return; }
   if (sim && !String(e.descricao || '').trim()) { toast('A descrição está vazia.', 'error'); renderNfseEmitir(); return; }
   if (sim && tom?.tipo_descricao === 'comissao_premio_total') {
     const m = String(e.descricao || '').match(/VALOR TOTAL DA NF:\s*([\d.]+,\d{2})/i);

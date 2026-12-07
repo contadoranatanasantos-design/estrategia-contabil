@@ -7054,7 +7054,12 @@ function renderPrints() {
     <div class="metric"><div class="metric-label">Com link</div><div class="metric-value">${comLink.length}</div><div class="metric-sub">de ${lista.length} clientes da lista</div></div>
     <div class="metric"><div class="metric-label">Enviaram em ${meses[mesSel]}</div><div class="metric-value">${enviaram.length}</div>${window._prints.nfseOk ? `<div class="metric-sub">${todosEnvios.length - paraConferir.length} conferido(s) · <strong style="color:${paraConferir.length ? '#B45309' : '#059669'}">${paraConferir.length} falta(m) conferir</strong></div>` : ''}</div>
     <div class="metric" style="border-left-color:var(--warning)"><div class="metric-label">Faltam enviar</div><div class="metric-value">${faltam.length}</div><div class="metric-sub">têm link e não mandaram</div></div>
-    <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Notas já emitidas</div><div class="metric-value">${emitidas.length}</div><div class="metric-sub">de ${enviaram.length} que enviaram</div></div>`;
+    <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Notas já emitidas</div><div class="metric-value">${emitidas.length}</div><div class="metric-sub">${(() => {
+      // Aqui conta CLIENTES; em Notas Fiscais conta NOTAS. Quem tem 2 notas no mês aparece aqui uma vez só.
+      const nNotas = todosEnvios.filter(e => e.status === 'emitida').length;
+      const varias = enviaram.filter(cl => enviosPor[cl.id].filter(e => e.status === 'emitida').length > 1);
+      return `clientes, de ${enviaram.length} que enviaram${nNotas !== emitidas.length ? `<br><span title="${escaparTexto(varias.map(cl => cl.razao_social).join(', '))}">= <strong>${nNotas} notas</strong> (${varias.length} cliente(s) com mais de uma)</span>` : ''}`;
+    })()}</div></div>`;
   // A conta fecha: cada cliente da lista está em UMA só parte (emitida + falta emitir + esperando o print + sem nada = total).
   const faltaEmitirN = enviaram.length - emitidas.length;
   const parte = (filtro, cor, icone, n, rot) => `<span onclick="filtroPrints='${filtro}';renderPrints()" style="cursor:pointer;white-space:nowrap;color:${cor}"><i class="ti ${icone}"></i> <strong>${n}</strong> ${rot}</span>`;
@@ -7698,7 +7703,8 @@ async function renderNfseEmitir() {
       <div class="metric" style="border-left-color:var(--success)"><div class="metric-label">Emitidas (total)</div>${(() => {
         // Total de notas emitidas no mês e quanto somam; depois, separado: pelo sistema e fora do sistema (Portal).
         const sis = emissoes.filter(e => e.situacao === 'emitida' || e.situacao === 'enviando'), fora = emissoes.filter(e => e.situacao === 'fora');
-        return `<div class="metric-value">${sis.length + fora.length}</div><div class="metric-sub" style="font-weight:600">R$ ${valorNF(total(sis) + total(fora))}</div>
+        const nCli = new Set(sis.concat(fora).map(e => e.cliente_id)).size;
+        return `<div class="metric-value">${sis.length + fora.length} <span style="font-size:13px;font-weight:500;color:#6B7280">notas${nCli !== sis.length + fora.length ? ` de ${nCli} clientes` : ''}</span></div><div class="metric-sub" style="font-weight:600">R$ ${valorNF(total(sis) + total(fora))}</div>
           <div style="font-size:11.5px;color:#6B7280;margin-top:4px;line-height:1.5">Pelo sistema: <strong>${sis.length}</strong> · R$ ${valorNF(total(sis))}<br>Fora do sistema (à mão): <strong>${fora.length}</strong> · R$ ${valorNF(total(fora))}</div>`;
       })()}${(() => {
         // Enviadas ao cliente (marcadas na janela "Enviar notas pelo WhatsApp", guardado neste computador).

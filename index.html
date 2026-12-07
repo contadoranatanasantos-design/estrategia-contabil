@@ -8750,8 +8750,8 @@ function atualizarPerfilNfse() {
       <table style="font-size:12.5px;border-collapse:collapse">
         ${linha('Prestador', `${escaparTexto(cl.razao_social)} — ${nfCnpj(cl.cnpj)}${cl.inscricao_municipal ? ' · IM ' + escaparTexto(cl.inscricao_municipal) : ''}`)}
         ${linha('Local da prestação', `${escaparTexto(mun)} <span style="color:#9CA3AF">(sempre o município do cliente)</span>`)}
-        ${linha('Código de tributação', modelo ? `${nfCTrib(modelo.c_trib_nac)} / ${rascunho.c_trib_mun || '-'} — representação de qualquer natureza, inclusive comercial` : '—')}
-        ${linha('NBS', modelo?.c_nbs ? `${nfNbs(modelo.c_nbs)} — intermediação na distribuição de mercadorias` : '—')}
+        ${linha('Código de tributação', modelo ? `${nfCTrib(modelo.c_trib_nac)} / ${rascunho.c_trib_mun || '-'} — ${escaparTexto(nfseItemLc(modelo.c_trib_nac)?.descricao || 'item fora da tabela oficial: confira o código')}` : '—')}
+        ${linha('NBS', modelo?.c_nbs ? `${nfNbs(modelo.c_nbs)} — ${escaparTexto((nfseItemLc(modelo.c_trib_nac)?.nbs.find(([c]) => c === nfDig(modelo.c_nbs)) || [, 'NBS fora da lista oficial deste item: confira'])[1])}` : '—')}
         ${linha('ISS', 'não retido')}
         ${linha('Simples', rascunho.regime === 'MEI' ? 'MEI — sem alíquota na nota' : `alíquota do Simples ${String(modelo?.p_tot_trib_sn ?? 6).replace('.', ',')}% (alíquota do ISS não é informada)`)}
         ${linha('Tomador', tom ? `${escaparTexto(tom.nome)} — ${nfCnpj(tom.cnpj)} · ${escaparTexto(tom.municipio || '')}/${escaparTexto(tom.uf || '')}` : 'sem padrão: você escolhe em cada nota (prévia)')}

@@ -8927,12 +8927,12 @@ async function excluirTomadorNfse(id) {
 // A tela reaproveita tudo o que já existia (links, fila do WhatsApp, conferência, emissão, envio das notas);
 // só junta e mostra o próximo botão. As telas antigas (Prints de Comissão e Notas Fiscais) continuam funcionando.
 const FLUXO_ETAPAS = [
-  ['pedir', 'Pedir o valor', 'ti-send', '#DC2626', 'Ninguém pediu o valor ainda. Envie o link (o cliente manda o print) ou, para quem manda de outro jeito, use Lançar valor.'],
+  ['pedir', 'Pendente de emissão', 'ti-send', '#DC2626', 'Ainda sem nota e sem valor pedido. Envie o link (o cliente manda o print) ou, para quem manda de outro jeito, use Lançar valor. Se o cliente não precisa de nota neste mês, use o botão de pular.'],
   ['esperando', 'Esperando o cliente', 'ti-hourglass', '#2563EB', 'O link já existe e o print ainda não chegou. Mande o lembrete.'],
   ['conferir', 'Conferir', 'ti-eye-check', '#B45309', 'Chegou o print (ou você lançou o valor). Confira um por um: ao conferir, o próximo já aparece.'],
   ['emitir', 'Emitir', 'ti-file-invoice', '#7C3AED', 'Conferidas, prontas para emitir. Cliente sem certificado: use "Emiti fora do sistema" e anexe o PDF da nota.'],
   ['entregar', 'Entregar ao cliente', 'ti-brand-whatsapp', '#0E7490', 'Nota pronta. Baixe as pastas e mande pelo WhatsApp.'],
-  ['concluido', 'Concluído', 'ti-circle-check', '#059669', 'Nota emitida e entregue (ou o cliente não precisa de nota neste mês).']
+  ['concluido', 'Notas fiscais emitidas', 'ti-circle-check', '#059669', 'Nota emitida e entregue ao cliente (aparecem aqui também os que não precisam de nota neste mês).']
 ];
 const chavePularFluxo = () => `fluxo_sem_nota_${anoSel}_${mesSel}`;
 function pularFluxo() { try { return new Set(JSON.parse(localStorage.getItem(chavePularFluxo()) || '[]')); } catch (x) { return new Set(); } }

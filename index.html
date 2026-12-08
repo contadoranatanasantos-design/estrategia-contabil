@@ -157,8 +157,6 @@
       <div class="nav-section" data-grupo="emissao" onclick="alternarGrupoMenu('emissao')">Emissão de notas <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="emissao">
       <div class="nav-item" onclick="ir('fluxo',this)"><i class="ti ti-route"></i> Notas do mês</div>
-      <div class="nav-item" onclick="ir('prints',this)"><i class="ti ti-photo-up"></i> Prints de Comissão</div>
-      <div class="nav-item" onclick="ir('nfse',this)"><i class="ti ti-file-invoice"></i> Notas Fiscais</div>
       </div>
       <div class="nav-section" data-grupo="documentos" onclick="alternarGrupoMenu('documentos')">Documentos <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="documentos">
@@ -359,7 +357,8 @@ function ir(pag, el) {
   if (typeof fecharComoFazer === 'function') fecharComoFazer();
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   if (el) el.classList.add('active');
-  else { const ni = document.querySelector(`.nav-item[onclick*="${pag}"]`); if(ni) ni.classList.add('active'); }
+  else { const alvo = (pag === 'prints' || pag === 'nfse') ? 'fluxo' : pag; // telas antigas: saem pelo Configurar da tela Notas do mês
+    const ni = document.querySelector(`.nav-item[onclick*="'${alvo}'"]`); if(ni) ni.classList.add('active'); }
   aplicarGruposMenu();
   document.getElementById('page-title').textContent = titulos[pag] || pag;
   const c = document.getElementById('content');

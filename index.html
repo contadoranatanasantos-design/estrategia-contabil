@@ -8950,7 +8950,7 @@ const FLUXO_ETAPAS = [
   ['conferir', 'Conferir', 'ti-eye-check', '#B45309', 'Chegou o print (ou você lançou o valor). Confira um por um: ao conferir, o próximo já aparece.'],
   ['emitir', 'Emitir', 'ti-file-invoice', '#7C3AED', 'Conferidas, prontas para emitir. Cliente sem certificado: use "Emiti fora do sistema" e anexe o PDF da nota.'],
   ['entregar', 'Entregar ao cliente', 'ti-brand-whatsapp', '#0E7490', 'Nota pronta. Baixe as pastas e mande pelo WhatsApp.'],
-  ['concluido', 'Notas fiscais emitidas', 'ti-circle-check', '#059669', 'Nota emitida e entregue ao cliente (aparecem aqui também os que não precisam de nota neste mês).']
+  ['concluido', 'Clientes com emissão de nota', 'ti-circle-check', '#059669', 'Nota emitida e entregue ao cliente (aparecem aqui também os que não precisam de nota neste mês).']
 ];
 const chavePularFluxo = () => `fluxo_sem_nota_${anoSel}_${mesSel}`;
 function pularFluxo() { try { return new Set(JSON.parse(localStorage.getItem(chavePularFluxo()) || '[]')); } catch (x) { return new Set(); } }

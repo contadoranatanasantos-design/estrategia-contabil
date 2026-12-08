@@ -156,6 +156,7 @@
       </div>
       <div class="nav-section" data-grupo="emissao" onclick="alternarGrupoMenu('emissao')">Emissão de notas <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="emissao">
+      <div class="nav-item" onclick="ir('fluxo',this)"><i class="ti ti-route"></i> Notas do mês</div>
       <div class="nav-item" onclick="ir('prints',this)"><i class="ti ti-photo-up"></i> Prints de Comissão</div>
       <div class="nav-item" onclick="ir('nfse',this)"><i class="ti ti-file-invoice"></i> Notas Fiscais</div>
       </div>
@@ -336,7 +337,7 @@ document.getElementById('login-btn').onclick = login;
 document.getElementById('login-senha').onkeydown = e => { if(e.key==='Enter') login(); };
 
 // NAVEGAÇÃO
-const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', solicitacoes:'Solicitações', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', prints:'Prints de Comissão', nfse:'Notas Fiscais', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
+const titulos = { dashboard:'Dashboard', clientes:'Carteira de Clientes', demandas:'Gestão de Tarefas', solicitacoes:'Solicitações', legalizacao:'Legalização', empresas:'Gestão Documental', lotes:'Upload e Download', fluxo:'Notas do mês', prints:'Prints de Comissão', nfse:'Notas Fiscais', recebleg:'Contas a receber — Legalização', fatgeral:'Faturamento geral', certificados:'Certificado Digital', processos:'Processos', receber:'Contas a receber — Mensais', pagar:'Contas a pagar', relatorios:'Relatórios', configuracoes:'Configurações' };
 // Grupos do menu: fechar/abrir com um clique no nome; fica guardado neste computador.
 function gruposMenuFechados() { try { return JSON.parse(localStorage.getItem('menu_grupos_fechados') || '[]'); } catch { return []; } }
 function aplicarGruposMenu() {
@@ -363,7 +364,7 @@ function ir(pag, el) {
   document.getElementById('page-title').textContent = titulos[pag] || pag;
   const c = document.getElementById('content');
   c.innerHTML = '<div style="text-align:center;padding:40px;color:#9CA3AF"><i class="ti ti-loader" style="font-size:32px"></i><br>Carregando...</div>';
-  setTimeout(() => { if(pag==='dashboard') pagDashboard(); else if(pag==='clientes') pagClientes(); else if(pag==='demandas') pagDemandas(); else if(pag==='solicitacoes') pagSolicitacoes(); else if(pag==='legalizacao') pagLegalizacao(); else if(pag==='recebleg') pagReceberLeg(); else if(pag==='fatgeral') pagFaturamentoGeral(); else if(pag==='empresas') pagEmpresas(); else if(pag==='lotes') pagLotes(); else if(pag==='prints') pagPrints(); else if(pag==='nfse') pagNfse(); else if(pag==='certificados') pagCertificados(); else if(pag==='processos') pagProcessos(); else if(pag==='receber') pagReceber(); else if(pag==='pagar') pagPagar(); else if(pag==='relatorios') pagRelatorios(); else if(pag==='configuracoes') pagConfig(); }, 200);
+  setTimeout(() => { if(pag==='dashboard') pagDashboard(); else if(pag==='clientes') pagClientes(); else if(pag==='demandas') pagDemandas(); else if(pag==='solicitacoes') pagSolicitacoes(); else if(pag==='legalizacao') pagLegalizacao(); else if(pag==='recebleg') pagReceberLeg(); else if(pag==='fatgeral') pagFaturamentoGeral(); else if(pag==='empresas') pagEmpresas(); else if(pag==='lotes') pagLotes(); else if(pag==='fluxo') pagFluxoNotas(); else if(pag==='prints') pagPrints(); else if(pag==='nfse') pagNfse(); else if(pag==='certificados') pagCertificados(); else if(pag==='processos') pagProcessos(); else if(pag==='receber') pagReceber(); else if(pag==='pagar') pagPagar(); else if(pag==='relatorios') pagRelatorios(); else if(pag==='configuracoes') pagConfig(); }, 200);
 }
 
 function toast(msg, tipo='') { const t=document.getElementById('toast'); t.textContent=msg; t.className=`toast show ${tipo}`; setTimeout(()=>t.className='toast',3000); }
@@ -3276,6 +3277,7 @@ async function abrirFilaNotasWhats() {
 }
 function fecharFilaNotasWhats() {
   document.getElementById('ov-fila-nf')?.classList.remove('show');
+  if (telaFluxoAberta()) { renderFluxoNotas(); return; }
   // Atualiza o "enviadas X · faltam Y" do cartão Emitidas.
   if (document.getElementById('nfse-corpo') && typeof abaNfse !== 'undefined' && abaNfse === 'emitir') renderNfseEmitir();
 }
@@ -7041,6 +7043,7 @@ function abrirProximoFilaPrints(clienteId) {
 }
 
 function renderPrints() {
+  if (telaFluxoAberta()) return atualizarFluxoNotas();
   const { lista, linkPor, enviosPor } = window._prints;
   const comLink = lista.filter(cl => linkPor[cl.id]);
   const enviaram = lista.filter(cl => enviosPor[cl.id]);
@@ -7165,8 +7168,8 @@ function whatsLinkPrint(clienteId, tipo = '') {
   const cl = window._prints.lista.find(x => x.id === clienteId);
   if (!l || !cl) return;
   const modelo = tipo === 'lembrete'
-    ? (document.getElementById('msg-lembrete-print')?.value || MSG_LEMBRETE_PRINT_PADRAO)
-    : (document.getElementById('msg-link-print')?.value || MSG_LINK_PRINT_PADRAO);
+    ? (document.getElementById('msg-lembrete-print')?.value || localStorage.getItem('msg_lembrete_print') || MSG_LEMBRETE_PRINT_PADRAO)
+    : (document.getElementById('msg-link-print')?.value || localStorage.getItem('msg_link_print') || MSG_LINK_PRINT_PADRAO);
   const msg = (modelo.includes('{link}') ? modelo : modelo + '\n{link}').replace(/\{link\}/g, linkEnvioPrint(l.token));
   const tel = (cl.telefone || '').replace(/\D/g, '');
   if (!tel) {
@@ -7239,7 +7242,8 @@ function numBR(s) {
 function confImpedimento(env) {
   const { perfilPor, modelos } = window._nfse;
   const p = perfilPor[env.cliente_id];
-  const botao = `<button class="btn btn-sm" onclick="abaNfse='perfis';ir('nfse')">Ir para Perfis</button>`;
+  const botao = telaFluxoAberta() ? `<button class="btn btn-sm" onclick="fecharConfFluxo();abrirPerfilNfse('${env.cliente_id}')">Conferir o perfil</button>`
+    : `<button class="btn btn-sm" onclick="abaNfse='perfis';ir('nfse')">Ir para Perfis</button>`;
   if (!p || !p.conferido_em) return `O perfil da nota deste cliente ainda não foi conferido (Notas Fiscais → Perfis). ${botao}`;
   if (!modelos.find(m => m.id === p.modelo_id)) return `O perfil deste cliente está sem modelo de nota. ${botao}`;
   return '';
@@ -7285,7 +7289,9 @@ function cartaoConferirPrint(env) {
   const url = (window._nfsePrintUrl || {})[env.id];
   const pdf = /\.pdf$/i.test(env.storage_path || '');
   const campo = (id, rot, v, extra = '') => `<div class="field" style="margin:0"><label>${rot}</label><input id="conf-${id}-${env.id}" value="${valorNF(v)}" inputmode="decimal" oninput="somaConfPrint('${env.id}', '${id}')" style="font-size:16px;font-weight:600;${extra}"></div>`;
-  const imagem = pdf
+  const imagem = nfseLancadoAMao(env)
+    ? `<div style="padding:20px 14px;color:#374151;font-size:13px;line-height:1.6"><i class="ti ti-pencil" style="font-size:28px;color:#6B7280"></i><br><strong>Lançado à mão por você</strong> (não tem print).<br>Confira o valor e o tomador ao lado.${nota && nota.descricao ? `<div style="margin-top:10px;background:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 10px;white-space:pre-wrap"><span style="font-size:11px;color:#6B7280">Descrição da nota:</span><br>${escaparTexto(nota.descricao)}</div>` : ''}</div>`
+    : pdf
     ? `<div style="text-align:center;padding:30px 10px;color:#6B7280;font-size:13px"><i class="ti ti-file-type-pdf" style="font-size:36px"></i><br>O print veio em PDF.<br><button class="btn btn-sm btn-navy" style="margin-top:8px" onclick="abrirPdfConfPrint('${env.id}')"><i class="ti ti-eye"></i> Abrir o PDF</button></div>`
     : url
       ? `<img src="${url}" alt="Print da comissão" onload="printVistoConf('${env.id}')" onclick="ampliarPrint(this.src)" style="width:100%;height:calc(100vh - 150px);min-height:420px;object-fit:contain;cursor:zoom-in;display:block;border-radius:6px;background:#fff">`
@@ -7293,7 +7299,7 @@ function cartaoConferirPrint(env) {
   return `<div id="conf-print-${env.id}" data-conf-pendente="1" style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;padding:16px;border-bottom:1px solid var(--border)">
     <div style="flex:0 0 300px;min-width:0">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">${titulo}
-        <span class="badge ${env.lido_automatico ? 'badge-info' : 'badge-navy'}">${env.lido_automatico ? 'lido do print' : 'digitado pelo cliente'}</span>
+        <span class="badge ${env.lido_automatico ? 'badge-info' : 'badge-navy'}">${nfseLancadoAMao(env) ? 'lançado por você' : env.lido_automatico ? 'lido do print' : 'digitado pelo cliente'}</span>
         <span style="font-size:11px;color:#9CA3AF">enviado em ${new Date(env.created_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</span></div>
       ${env.observacao ? `<div style="font-size:12px;color:#92400E;background:#FEF3C7;border-radius:6px;padding:4px 8px;margin-bottom:8px"><i class="ti ti-message"></i> ${escaparTexto(env.observacao)}</div>` : ''}
       <div style="display:grid;grid-template-columns:1fr;gap:8px">
@@ -7371,6 +7377,7 @@ async function conferirPrint(envId) {
     dados.descricao = nfseDescricao(tom, env, nota.mes, nota.ano);
   if (!(await atualizarNotaNfse(nota.id, dados))) { if (trava) trava.innerHTML = htmlConfTrava(env); return; }
   window._prints.conferidosAgora.add(envId);
+  if (window._confFluxo) { proximoConfFluxo(); return; }
   renderPrints();
   await window._prints.confRender;
   // Desce sozinho para o próximo que falta conferir (conferido, conferido, conferido...).
@@ -7621,6 +7628,7 @@ async function pagNfse() {
 }
 
 function renderNfse() {
+  if (telaFluxoAberta()) return atualizarFluxoNotas();
   document.querySelectorAll('[data-aba-nfse]').forEach(b => b.classList.toggle('btn-navy', b.dataset.abaNfse === abaNfse));
   if (abaNfse === 'tomadores') return renderNfseTomadores();
   if (abaNfse === 'modelos') return renderNfseModelos();
@@ -7682,6 +7690,7 @@ async function sincronizarEmitidasForaNfse() {
   }
 }
 async function renderNfseEmitir() {
+  if (telaFluxoAberta()) return atualizarFluxoNotas();
   const corpo = document.getElementById('nfse-corpo');
   await prepararNotasNfse();
   await nfseAssinarPrints();
@@ -8912,6 +8921,505 @@ async function excluirTomadorNfse(id) {
 }
 
 // ---- Modelos ----
+// ===================== NOTAS DO MÊS: o caminho inteiro numa tela só (07/12/2026) =====================
+// Cada cliente da tarefa de emissão fica em UMA etapa e anda até o fim:
+//   pedir → esperando → conferir → emitir → entregar → concluído
+// A tela reaproveita tudo o que já existia (links, fila do WhatsApp, conferência, emissão, envio das notas);
+// só junta e mostra o próximo botão. As telas antigas (Prints de Comissão e Notas Fiscais) continuam funcionando.
+const FLUXO_ETAPAS = [
+  ['pedir', 'Pedir o valor', 'ti-send', '#DC2626', 'Ninguém pediu o valor ainda. Envie o link (o cliente manda o print) ou, para quem manda de outro jeito, use Lançar valor.'],
+  ['esperando', 'Esperando o cliente', 'ti-hourglass', '#2563EB', 'O link já existe e o print ainda não chegou. Mande o lembrete.'],
+  ['conferir', 'Conferir', 'ti-eye-check', '#B45309', 'Chegou o print (ou você lançou o valor). Confira um por um: ao conferir, o próximo já aparece.'],
+  ['emitir', 'Emitir', 'ti-file-invoice', '#7C3AED', 'Conferidas, prontas para emitir. Cliente sem certificado: use "Emiti fora do sistema" e anexe o PDF da nota.'],
+  ['entregar', 'Entregar ao cliente', 'ti-brand-whatsapp', '#0E7490', 'Nota pronta. Baixe as pastas e mande pelo WhatsApp.'],
+  ['concluido', 'Concluído', 'ti-circle-check', '#059669', 'Nota emitida e entregue (ou o cliente não precisa de nota neste mês).']
+];
+const chavePularFluxo = () => `fluxo_sem_nota_${anoSel}_${mesSel}`;
+function pularFluxo() { try { return new Set(JSON.parse(localStorage.getItem(chavePularFluxo()) || '[]')); } catch (x) { return new Set(); } }
+function entreguesFluxo() { try { return new Set(JSON.parse(localStorage.getItem(chaveEnviadasNf()) || '[]')); } catch (x) { return new Set(); } }
+function telaFluxoAberta() { return !!document.getElementById('fluxo-notas'); }
+
+async function pagFluxoNotas() {
+  const c = document.getElementById('content');
+  const [obrigs, links, envios, clientes, modelos, tomadores, perfis, emissoes, certs] = await Promise.all([
+    api('obrigacoes?nome=ilike.*EMISS*NOTA*&select=id'),
+    api('links_envio_print?select=cliente_id,token,criado_em'),
+    api(`envios_print?mes=eq.${mesSel}&ano=eq.${anoSel}&order=created_at`),
+    api('clientes?select=id,razao_social,telefone,cnpj,inscricao_municipal,regime,cnae_codigo,cnae_descricao,cnaes_secundarios,logradouro,numero_endereco,complemento,bairro,cep,municipio,uf,status&order=razao_social'),
+    api('nfse_modelos?order=nome'),
+    api('nfse_tomadores?order=nome'),
+    api('nfse_perfis?select=*'),
+    api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&select=id,cliente_id,envio_print_id,mes,ano,tomador_id,c_trib_nac,c_trib_mun,c_nbs,p_tot_trib_sn,descricao,valor,situacao,serie,ndps,chave_acesso,numero_nfse,erro,conferida_em,emitida_em,created_at&order=created_at`),
+    api('certificados?select=id,cliente_id,nome_arquivo,storage_path,data_vencimento')
+  ]);
+  if (![links, envios, modelos, tomadores, perfis, emissoes].every(Array.isArray)) {
+    c.innerHTML = `<div class="card"><div class="card-body"><div class="empty-state"><i class="ti ti-database-off"></i>Não consegui carregar os dados das notas. Atualize a página (F5); se continuar, use as telas Prints de Comissão e Notas Fiscais.</div></div></div>`;
+    return;
+  }
+  const idsObrig = (Array.isArray(obrigs) ? obrigs : []).map(o => o.id);
+  const vinculos = idsObrig.length ? await api(`cliente_obrigacoes?obrigacao_id=in.(${idsObrig.join(',')})&select=cliente_id`) : [];
+  const naTarefa = new Set((Array.isArray(vinculos) ? vinculos : []).map(v => v.cliente_id));
+  const todos = Array.isArray(clientes) ? clientes : [];
+  const linkPor = Object.fromEntries(links.map(l => [l.cliente_id, l]));
+  const enviosPor = {};
+  envios.forEach(e => (enviosPor[e.cliente_id] = enviosPor[e.cliente_id] || []).push(e));
+  const perfilPor = Object.fromEntries(perfis.map(p => [p.cliente_id, p]));
+  const lista = todos.filter(cl => linkPor[cl.id] || enviosPor[cl.id] || (naTarefa.has(cl.id) && (cl.status || 'Ativo') === 'Ativo'));
+  window._prints = { lista, linkPor, enviosPor, sel: new Set(), visiveis: [], conferidosAgora: new Set(), nfseOk: true };
+  window._nfse = { modelos, tomadores, perfilPor, certPor: Object.fromEntries((Array.isArray(certs) ? certs : []).map(x => [x.cliente_id, x])),
+    lista: todos.filter(cl => perfilPor[cl.id] || lista.includes(cl)), todosClientes: todos, envios, emissoes, obrigIds: idsObrig };
+  await prepararNotasNfse();
+  await sincronizarEmitidasForaNfse();
+
+  c.innerHTML = `
+    <div id="fluxo-notas">
+    <div class="page-header">
+      <div class="page-header-title">Notas do mês — ${meses[mesSel]} ${anoSel}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" onclick="abrirRelatorioNotas()"><i class="ti ti-report-analytics"></i> Relatório</button>
+        <button class="btn" onclick="abrirConfigFluxo()" title="Mensagens, perfis, tomadores e modelos (coisas que se mexe de vez em quando)"><i class="ti ti-settings"></i> Configurar</button>
+        <select onchange="mesSel=parseInt(this.value);pagFluxoNotas()" style="height:36px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
+          ${meses.map((m, i) => `<option value="${i}" ${i === mesSel ? 'selected' : ''}>${m}</option>`).join('')}
+        </select>
+        <input type="number" value="${anoSel}" onchange="anoSel=parseInt(this.value);pagFluxoNotas()" style="height:36px;width:80px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
+      </div>
+    </div>
+    <div id="fluxo-barra"></div>
+    <div class="card">
+      <div class="card-header" style="gap:10px;flex-wrap:wrap" id="fluxo-cabeca"></div>
+      <div id="fluxo-lista"></div>
+    </div>
+    </div>
+    <div class="overlay" id="prints-fila-modal" onclick="if(event.target===this)fecharFilaPrints()"><div class="modal" style="width:620px" id="prints-fila"></div></div>
+    <div class="overlay" id="ov-nfse" onclick="if(event.target===this)fecharModal('ov-nfse')"><div class="modal" style="width:640px;max-height:90vh;overflow:auto"><div id="nfse-modal"></div></div></div>`;
+  renderFluxoNotas();
+}
+
+// Depois de mexer em perfil/nota pelas janelas antigas: cria as prévias que faltam e redesenha.
+async function atualizarFluxoNotas() {
+  if (!telaFluxoAberta()) return;
+  await prepararNotasNfse();
+  await sincronizarEmitidasForaNfse();
+  renderFluxoNotas();
+}
+
+function notaDoEnvioFluxo(env) { return window._nfse.emissoes.find(e => e.envio_print_id === env.id) || null; }
+function envioFeitoFluxo(env) { const n = notaDoEnvioFluxo(env); return env.status === 'emitida' || (n && ['emitida', 'fora'].includes(n.situacao)); }
+function etapaFluxo(cl) {
+  const P = window._prints, envs = P.enviosPor[cl.id] || [];
+  if (!envs.length) return pularFluxo().has(cl.id) ? 'concluido' : (P.linkPor[cl.id] ? 'esperando' : 'pedir');
+  const abertos = envs.filter(env => !envioFeitoFluxo(env));
+  if (abertos.some(confPrintPendente)) return 'conferir';
+  if (abertos.length) return 'emitir';
+  return entreguesFluxo().has(cl.id) ? 'concluido' : 'entregar';
+}
+// O que trava ou merece atenção neste cliente, com o botão que resolve.
+function problemasFluxo(cl, etapa) {
+  const out = [], p = window._nfse.perfilPor[cl.id];
+  const tel = (cl.telefone || '').replace(/\D/g, '');
+  if (['conferir', 'emitir'].includes(etapa) && !(p && p.conferido_em)) out.push(['perfil da nota não conferido', `abrirPerfilNfse('${cl.id}')`, 'Conferir perfil']);
+  if (['conferir', 'emitir'].includes(etapa) && nfseCert(cl.id) !== 'ok') out.push([NFSE_CERT_ROT[nfseCert(cl.id)][1] + ': emita fora do sistema', '', '']);
+  if (['emitir', 'entregar'].includes(etapa) && !cadastroTemEndereco(cl)) out.push(['sem endereço: a declaração não sai', 'preencherEnderecosCnpjNfse()', 'Preencher pelo CNPJ']);
+  if (['pedir', 'esperando', 'entregar'].includes(etapa) && !tel) out.push(['sem telefone no cadastro', '', '']);
+  return out;
+}
+
+function renderFluxoNotas() {
+  if (!telaFluxoAberta()) return;
+  const P = window._prints;
+  const porEtapa = Object.fromEntries(FLUXO_ETAPAS.map(([id]) => [id, []]));
+  P.lista.forEach(cl => porEtapa[etapaFluxo(cl)].push(cl));
+  window._fluxo = window._fluxo || {};
+  const F = window._fluxo;
+  if (!F.etapa || F.mes !== `${anoSel}-${mesSel}`) {
+    F.mes = `${anoSel}-${mesSel}`;
+    F.etapa = ['conferir', 'emitir', 'entregar', 'pedir', 'esperando', 'concluido'].find(id => porEtapa[id].length) || 'pedir';
+  }
+  F.porEtapa = porEtapa;
+  const total = P.lista.length;
+  document.getElementById('fluxo-barra').innerHTML = `<div style="display:flex;gap:6px;align-items:stretch;flex-wrap:wrap;margin-bottom:14px">
+    ${FLUXO_ETAPAS.map(([id, rot, ic, cor], i) => `${i ? '<div style="display:flex;align-items:center;color:#9CA3AF"><i class="ti ti-chevron-right"></i></div>' : ''}
+      <button onclick="window._fluxo.etapa='${id}';renderFluxoNotas()" style="flex:1 1 120px;min-width:110px;text-align:left;cursor:pointer;border-radius:10px;padding:10px 12px;background:${F.etapa === id ? cor : '#fff'};color:${F.etapa === id ? '#fff' : '#111827'};border:1.5px solid ${F.etapa === id ? cor : '#E5E7EB'}">
+        <div style="font-size:11.5px;opacity:.9;white-space:nowrap"><i class="ti ${ic}"></i> ${rot}</div>
+        <div style="font-size:22px;font-weight:700;color:${F.etapa === id ? '#fff' : (porEtapa[id].length && id !== 'concluido' ? cor : '#9CA3AF')}">${porEtapa[id].length}</div></button>`).join('')}
+    <div style="display:flex;align-items:center;padding:0 6px;color:#6B7280;font-size:13px;white-space:nowrap">= <strong style="margin-left:4px">${total}</strong>&nbsp;clientes</div>
+  </div>`;
+  renderListaFluxo();
+}
+
+function renderListaFluxo() {
+  const F = window._fluxo, P = window._prints, N = window._nfse;
+  const [id, rot, ic, cor, ajuda] = FLUXO_ETAPAS.find(x => x[0] === F.etapa);
+  const busca = (F.busca || '').trim().toLowerCase();
+  const cls = F.porEtapa[id].filter(cl => !busca || (cl.razao_social || '').toLowerCase().includes(busca));
+  const ids = cls.map(cl => cl.id);
+  const notasDe = cl => (P.enviosPor[cl.id] || []).map(notaDoEnvioFluxo).filter(Boolean);
+  // Botão de lote da etapa.
+  let lote = '';
+  if (id === 'pedir' && ids.length) lote = `<button class="btn btn-success" onclick="fluxoEnviarLinks()"><i class="ti ti-brand-whatsapp"></i> Enviar o link para os ${ids.length}</button>`;
+  if (id === 'esperando') {
+    const nunca = ids.filter(x => !enviadosPrints()[x]), ja = ids.filter(x => enviadosPrints()[x]);
+    lote = (nunca.length ? `<button class="btn btn-success" onclick="fluxoFila(${JSON.stringify(nunca).replace(/"/g, '&quot;')}, '')"><i class="ti ti-brand-whatsapp"></i> Enviar o link para os ${nunca.length} que ainda não receberam</button>` : '')
+      + (ja.length ? `<button class="btn" style="background:#F59E0B;color:#fff;border-color:#F59E0B" onclick="fluxoFila(${JSON.stringify(ja).replace(/"/g, '&quot;')}, 'lembrete')"><i class="ti ti-bell"></i> Lembrete para os ${ja.length}</button>` : '');
+  }
+  if (id === 'conferir' && ids.length) lote = `<button class="btn btn-success" style="font-size:14px" onclick="abrirConferenciaFluxo()"><i class="ti ti-player-play"></i> Conferir um por um (${ids.length})</button>`;
+  if (id === 'emitir') {
+    const conf = N.emissoes.filter(e => e.situacao === 'conferida' && ids.includes(e.cliente_id));
+    if (conf.length) lote = `<button class="btn btn-success" onclick="fluxoEmitirTodas()"><i class="ti ti-send"></i> Emitir as ${conf.length} conferidas (R$ ${valorNF(conf.reduce((s, e) => s + Number(e.valor || 0), 0))})</button>`;
+  }
+  if (id === 'entregar' && ids.length) lote = `<button class="btn btn-success" onclick="abrirFilaNotasWhats()"><i class="ti ti-brand-whatsapp"></i> Baixar as pastas e enviar pelo WhatsApp (${ids.length})</button>`;
+  document.getElementById('fluxo-cabeca').innerHTML = `
+    <div style="flex:1 1 300px;min-width:0"><div class="card-title" style="color:${cor}"><i class="ti ${ic}"></i> ${rot} <span style="color:#9CA3AF;font-weight:400">(${cls.length})</span></div>
+      <div style="font-size:12.5px;color:#6B7280;margin-top:2px">${ajuda}</div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${lote}
+      <input id="fluxo-busca" placeholder="Buscar cliente..." value="${escaparTexto(F.busca || '')}" oninput="window._fluxo.busca=this.value;renderListaFluxo();const c=document.getElementById('fluxo-busca');c.focus();c.setSelectionRange(c.value.length,c.value.length)" style="height:34px;padding:0 10px;border-radius:8px;border:1.5px solid #E5E7EB;font-size:13px;width:200px"></div>`;
+  if (!cls.length) {
+    document.getElementById('fluxo-lista').innerHTML = `<div class="empty-state"><i class="ti ti-mood-happy"></i>${busca ? 'Nenhum cliente com esse nome nesta etapa.' : 'Ninguém nesta etapa.'}</div>`;
+    return;
+  }
+  const linha = cl => {
+    const envs = P.enviosPor[cl.id] || [], notas = notasDe(cl);
+    const valor = envs.reduce((s, e) => s + Number(e.total || 0), 0);
+    const probs = problemasFluxo(cl, id);
+    let det = '', acoes = '';
+    const btn = (txt, onclick, classe = '', titulo = '') => `<button class="btn btn-sm ${classe}" onclick="${onclick}" ${titulo ? `title="${titulo}"` : ''}>${txt}</button>`;
+    const lancar = btn('<i class="ti ti-pencil-plus"></i> Lançar valor', `abrirLancarValorPrint('${cl.id}')`, '', 'Para quem manda o valor por e-mail, calculadora etc. (sem link)');
+    if (id === 'pedir') {
+      det = P.linkPor[cl.id] ? '' : '<span style="color:#9CA3AF">sem link</span>';
+      acoes = btn('<i class="ti ti-brand-whatsapp"></i> Enviar link', `fluxoEnviarLinks(['${cl.id}'])`, 'btn-success') + lancar
+        + btn('<i class="ti ti-player-skip-forward"></i>', `fluxoSemNota('${cl.id}', true)`, '', 'Este cliente não precisa de nota neste mês');
+    } else if (id === 'esperando') {
+      const env = enviadosPrints()[cl.id], lem = enviadosPrints('lembrete')[cl.id];
+      const dt = d => new Date(d).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+      det = env ? `link enviado em ${dt(env)}${lem ? ` · lembrete em ${dt(lem)}` : ''}` : '<span style="color:#B45309">link criado, ainda não enviado</span>';
+      acoes = (env ? btn('<i class="ti ti-bell"></i> Lembrete', `fluxoFila(['${cl.id}'], 'lembrete')`, '', 'Abre o WhatsApp com o lembrete') : btn('<i class="ti ti-brand-whatsapp"></i> Enviar link', `fluxoFila(['${cl.id}'], '')`, 'btn-success'))
+        + lancar + btn('<i class="ti ti-copy"></i>', `copiarLinkPrint('${cl.id}')`, '', 'Copiar o link')
+        + btn('<i class="ti ti-player-skip-forward"></i>', `fluxoSemNota('${cl.id}', true)`, '', 'Este cliente não precisa de nota neste mês');
+    } else if (id === 'conferir') {
+      const pend = envs.filter(e => !envioFeitoFluxo(e) && confPrintPendente(e));
+      det = pend.map(e => `${e.storage_path ? (e.lido_automatico ? 'print (lido sozinho)' : 'print') : 'lançado à mão'} · R$ ${valorNF(e.total)}`).join(' · ');
+      acoes = btn('<i class="ti ti-eye-check"></i> Conferir', `abrirConferenciaFluxo('${cl.id}')`, 'btn-success') + fluxoBtnFora(cl);
+    } else if (id === 'emitir') {
+      const abertas = notas.filter(n => !['emitida', 'fora'].includes(n.situacao));
+      det = abertas.map(n => n.situacao === 'erro'
+        ? `<span style="color:var(--danger)"><i class="ti ti-alert-triangle"></i> erro: ${escaparTexto(String(n.erro || '').slice(0, 160))}</span>`
+        : n.situacao === 'enviando' ? 'enviando...' : `conferida · R$ ${valorNF(n.valor)}`).join('<br>');
+      const n1 = abertas.find(n => ['conferida', 'erro'].includes(n.situacao));
+      acoes = (n1 && nfseCert(cl.id) === 'ok' ? btn(`<i class="ti ti-send"></i> ${n1.situacao === 'erro' ? 'Emitir de novo' : 'Emitir'}`, `fluxoEmitirUma('${n1.id}')`, 'btn-success') : '')
+        + fluxoBtnFora(cl)
+        + (n1 && n1.situacao === 'conferida' ? btn('<i class="ti ti-arrow-back-up"></i>', `fluxoDesconferir('${n1.id}')`, '', 'Desfazer a conferência (volta para Conferir)') : '');
+    } else if (id === 'entregar') {
+      det = notas.map(n => n.numero_nfse ? `NF ${escaparTexto(String(n.numero_nfse).replace(/^0+/, ''))}` : 'nota emitida').join(', ') + (notas.some(n => n.situacao === 'fora') ? ' · <span style="color:#6B7280">fora do sistema</span>' : '');
+      acoes = btn('<i class="ti ti-check"></i> Já entreguei', `fluxoEntregue('${cl.id}', true)`, '', 'Marque se mandou por e-mail ou outro caminho')
+        + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
+    } else {
+      const sem = !envs.length;
+      det = sem ? '<span style="color:#6B7280">sem nota neste mês</span>' : notas.map(n => n.numero_nfse ? `NF ${escaparTexto(String(n.numero_nfse).replace(/^0+/, ''))}` : 'nota').join(', ') + ' · entregue';
+      acoes = sem ? btn('<i class="ti ti-arrow-back-up"></i> Voltar', `fluxoSemNota('${cl.id}', false)`) : btn('<i class="ti ti-arrow-back-up"></i>', `fluxoEntregue('${cl.id}', false)`, '', 'Desmarcar entregue') + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
+    }
+    return `<tr>
+      <td style="min-width:220px"><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>
+        ${probs.map(([t, on, b]) => `<div style="font-size:11.5px;color:#B45309;margin-top:2px"><i class="ti ti-alert-triangle"></i> ${t}${on ? ` <a href="#" onclick="event.preventDefault();${on}" style="color:#1D4ED8">${b}</a>` : ''}</div>`).join('')}</td>
+      <td style="font-size:12.5px;color:#4B5563">${det}</td>
+      <td style="text-align:right;white-space:nowrap;font-weight:600">${valor ? 'R$ ' + valorNF(valor) : ''}</td>
+      <td style="text-align:right;white-space:nowrap"><div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">${acoes}</div></td></tr>`;
+  };
+  document.getElementById('fluxo-lista').innerHTML = `<table class="table"><tbody>${cls.map(linha).join('')}</tbody></table>`;
+}
+function fluxoBtnFora(cl) {
+  return `<button class="btn btn-sm" onclick="abrirForaFluxo('${cl.id}')" title="Você emitiu no Portal Nacional, GISS Online ou site da prefeitura: anexe o PDF e o sistema registra, guarda na pasta e lança na tarefa"><i class="ti ti-file-upload"></i> Emiti fora do sistema</button>`;
+}
+
+// ---- Ações das etapas ----
+async function fluxoEnviarLinks(ids) {
+  const P = window._prints;
+  ids = ids || window._fluxo.porEtapa.pedir.map(cl => cl.id);
+  const sem = ids.filter(id => !P.linkPor[id]);
+  if (sem.length) {
+    if (!confirm(`Criar o link de ${sem.length} cliente(s) e abrir o WhatsApp de um por um?\n\nCada um recebe um link só dele. Você aperta Enter em cada conversa.`)) return;
+    const res = await api('links_envio_print', 'POST', sem.map(id => ({ cliente_id: id, token: novoTokenEnvio() })));
+    if (!Array.isArray(res)) { toast('Não consegui criar os links. Nada foi alterado.', 'error'); return; }
+    res.forEach(l => { P.linkPor[l.cliente_id] = l; });
+  }
+  fluxoFila(ids, '');
+}
+function fluxoFila(ids, tipo) {
+  window._prints.sel = new Set(ids);
+  abrirFilaPrints(tipo);
+}
+function fluxoSemNota(clienteId, sim) {
+  const s = pularFluxo();
+  if (sim) s.add(clienteId); else s.delete(clienteId);
+  localStorage.setItem(chavePularFluxo(), JSON.stringify([...s]));
+  renderFluxoNotas();
+}
+function fluxoEntregue(clienteId, sim) {
+  const s = entreguesFluxo();
+  if (sim) s.add(clienteId); else s.delete(clienteId);
+  localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...s]));
+  renderFluxoNotas();
+}
+async function fluxoDesconferir(notaId) {
+  if (await atualizarNotaNfse(notaId, { situacao: 'preparada', conferida_em: null })) renderFluxoNotas();
+}
+async function fluxoEmitirUma(notaId) {
+  const r = await emitirNotaNfse(notaId);
+  if (r && r.ok !== undefined) await pagFluxoNotas();
+}
+async function fluxoEmitirTodas() {
+  await emitirLoteNfse();
+  await pagFluxoNotas();
+}
+
+// ---- Conferir um por um: o próximo aparece sozinho ----
+async function abrirConferenciaFluxo(clienteId) {
+  const P = window._prints;
+  const nome = env => (P.lista.find(c => c.id === env.cliente_id)?.razao_social || '');
+  const daEtapa = new Set(window._fluxo.porEtapa.conferir.map(cl => cl.id));
+  let fila = Object.values(P.enviosPor).flat().filter(env => daEtapa.has(env.cliente_id) && !envioFeitoFluxo(env) && confPrintPendente(env))
+    .sort((a, b) => nome(a).localeCompare(nome(b)));
+  if (clienteId) fila = [...fila.filter(e => e.cliente_id === clienteId), ...fila.filter(e => e.cliente_id !== clienteId)];
+  if (!fila.length) { toast('Nada para conferir.', 'success'); return; }
+  window._confFluxo = { fila: fila.map(e => e.id), i: 0, feitos: 0 };
+  if (!document.getElementById('ov-conf-fluxo')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-conf-fluxo"><div class="modal" style="width:min(1100px,96vw);max-height:96vh;overflow-y:auto;padding:0" id="conf-fluxo"></div></div>`);
+  document.getElementById('ov-conf-fluxo').classList.add('show');
+  document.getElementById('conf-fluxo').innerHTML = '<div style="padding:30px;text-align:center;color:#9CA3AF"><i class="ti ti-loader"></i> Carregando os prints...</div>';
+  await assinarPrintsCache(fila);
+  renderConfFluxo();
+}
+function renderConfFluxo() {
+  const st = window._confFluxo;
+  if (!st) return;
+  const env = acharEnvioPrint(st.fila[st.i]);
+  if (!env) { proximoConfFluxo(); return; }
+  document.getElementById('conf-fluxo').innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);position:sticky;top:0;background:#fff;z-index:2">
+      <strong style="font-size:15px">Conferindo ${st.i + 1} de ${st.fila.length}</strong>
+      <span style="font-size:12.5px;color:#6B7280">${st.feitos} conferido(s) agora</span>
+      <div style="flex:1;height:6px;background:#F3F4F6;border-radius:99px;overflow:hidden"><div style="height:100%;width:${Math.round(100 * st.i / st.fila.length)}%;background:#16A34A"></div></div>
+      <button class="btn btn-sm" onclick="proximoConfFluxo(true)" title="Deixa este para depois">Pular <i class="ti ti-arrow-right"></i></button>
+      <button class="btn btn-sm" onclick="fecharConfFluxo()"><i class="ti ti-x"></i> Fechar</button>
+    </div>
+    ${cartaoConferirPrint(env)}`;
+  setTimeout(() => document.getElementById(`conf-t-${env.id}`)?.focus(), 50);
+}
+// Chamado pelo conferirPrint depois de salvar (e pelo "Pular").
+function proximoConfFluxo(pulou) {
+  const st = window._confFluxo;
+  if (!st) return;
+  if (!pulou) st.feitos++;
+  st.i++;
+  if (st.i >= st.fila.length) {
+    fecharConfFluxo();
+    toast(st.feitos ? `Pronto: ${st.feitos} conferido(s). Agora é a etapa Emitir.` : 'Fim da fila.', 'success');
+    if (st.feitos && window._fluxo) window._fluxo.etapa = 'emitir';
+    renderFluxoNotas();
+    return;
+  }
+  renderConfFluxo();
+}
+function fecharConfFluxo() {
+  window._confFluxo = null;
+  document.getElementById('ov-conf-fluxo')?.classList.remove('show');
+  renderFluxoNotas();
+}
+
+// ---- Emiti fora do sistema: anexa o PDF e o sistema faz o resto ----
+function abrirForaFluxo(clienteId) {
+  const P = window._prints, N = window._nfse, cl = P.lista.find(c => c.id === clienteId);
+  if (!cl) return;
+  const envs = (P.enviosPor[clienteId] || []).filter(e => !envioFeitoFluxo(e));
+  const env = envs[0] || null, nota = env ? notaDoEnvioFluxo(env) : null;
+  const tomId = nota?.tomador_id || N.perfilPor[clienteId]?.tomador_padrao_id || '';
+  window._foraFluxo = { clienteId, envioId: env?.id || null, notaId: nota?.id || null };
+  if (!document.getElementById('ov-fora-fluxo')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-fora-fluxo" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:560px;max-height:92vh;overflow-y:auto" id="fora-fluxo"></div></div>`);
+  document.getElementById('fora-fluxo').innerHTML = `
+    <div class="modal-title">Emiti fora do sistema — ${escaparTexto(cl.razao_social)}</div>
+    <div class="modal-sub">Para nota feita à mão no Portal Nacional, GISS Online ou site da prefeitura. Anexe o PDF: o sistema guarda na pasta de notas, lança número e valor na tarefa, gera a declaração do Simples e marca como <strong>emitida fora do sistema</strong> (nunca é emitida de novo).</div>
+    <div class="field"><label>PDF da nota</label><input type="file" id="ff-arquivo" accept="application/pdf,.pdf" onchange="lerPdfForaFluxo(this)"></div>
+    <div id="ff-leitura" style="font-size:12px;color:#6B7280;margin:-6px 0 8px"></div>
+    <div class="grid-2" style="gap:10px">
+      <div class="field"><label>Número da nota</label><input id="ff-numero" inputmode="numeric" placeholder="ex.: 12"></div>
+      <div class="field"><label>Valor (R$)</label><input id="ff-valor" inputmode="decimal" value="${env ? valorNF(env.total) : ''}" placeholder="0,00"></div>
+    </div>
+    <div class="field"><label>Tomador (para a declaração do Simples)</label>
+      <select id="ff-tomador">${tomId ? '' : '<option value="">— escolha —</option>'}${N.tomadores.map(t => `<option value="${t.id}" ${t.id === tomId ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}</select></div>
+    ${env ? '' : '<div style="font-size:12px;color:#92400E;background:#FEF3C7;border-radius:8px;padding:8px 10px;margin-bottom:8px">Este cliente ainda não tinha valor lançado no mês: a nota entra como um lançamento novo.</div>'}
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" onclick="document.getElementById('ov-fora-fluxo').classList.remove('show')">Cancelar</button>
+      <button class="btn btn-success" id="ff-salvar" onclick="salvarForaFluxo()"><i class="ti ti-circle-check"></i> Registrar e guardar na pasta</button>
+    </div>`;
+  document.getElementById('ov-fora-fluxo').classList.add('show');
+}
+async function lerPdfForaFluxo(input) {
+  const f = input.files[0], info = document.getElementById('ff-leitura');
+  if (!f) return;
+  info.textContent = 'Lendo a nota...';
+  const d = await lerDadosNotaPDF(f).catch(() => null);
+  if (!d) { info.textContent = 'Não consegui ler o PDF (pode ser imagem). Digite o número e o valor.'; return; }
+  if (d.numero) document.getElementById('ff-numero').value = String(d.numero).replace(/^0+/, '');
+  if (d.valor != null) document.getElementById('ff-valor').value = valorNF(d.valor);
+  info.innerHTML = `<span style="color:#059669"><i class="ti ti-check"></i> Lido da nota: nº ${escaparTexto(String(d.numero || '?'))} · R$ ${d.valor != null ? valorNF(d.valor) : '?'}. Confira.</span>`;
+}
+async function salvarForaFluxo() {
+  const st = window._foraFluxo, P = window._prints, N = window._nfse;
+  const cl = P.lista.find(c => c.id === st.clienteId);
+  const arquivo = document.getElementById('ff-arquivo').files[0];
+  const numero = nfDig(document.getElementById('ff-numero').value).replace(/^0+/, '');
+  const valor = numBR(document.getElementById('ff-valor').value);
+  const tomadorId = document.getElementById('ff-tomador').value || null;
+  if (!arquivo || !/\.pdf$/i.test(arquivo.name)) { toast('Anexe o PDF da nota.', 'error'); return; }
+  if (!numero) { toast('Digite o número da nota.', 'error'); return; }
+  if (!(valor > 0)) { toast('Digite o valor da nota.', 'error'); return; }
+  if (!confirm(`Registrar a nota nº ${numero} de ${cl.razao_social} (R$ ${valorNF(valor)}) como emitida FORA do sistema?\n\nEla nunca será emitida pelo sistema.`)) return;
+  const btn = document.getElementById('ff-salvar'); btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader"></i> Guardando...';
+  try {
+    // 1) O lançamento do mês (se ainda não havia).
+    let env = st.envioId ? acharEnvioPrint(st.envioId) : null;
+    if (!env) {
+      const r = await api('envios_print', 'POST', { cliente_id: cl.id, mes: mesSel, ano: anoSel, comissao: valor, premio: 0, total: valor, observacao: 'Lançado pelo escritório: nota emitida fora do sistema', status: 'recebido' });
+      if (!Array.isArray(r) || !r[0]) throw new Error('não consegui criar o lançamento');
+      env = r[0]; (P.enviosPor[cl.id] = P.enviosPor[cl.id] || []).push(env); N.envios.push(env);
+    }
+    // 2) A nota fica "fora" (travada) com o número.
+    let nota = st.notaId ? acharNotaNfse(st.notaId) : notaDoEnvioFluxo(env);
+    if (nota) {
+      const r = await atualizarNotaNfse(nota.id, { situacao: 'fora', conferida_em: null, erro: null, numero_nfse: numero, valor, tomador_id: tomadorId || nota.tomador_id });
+      if (!r) throw new Error('a nota já estava sendo emitida pelo sistema; confira antes de registrar');
+    } else {
+      const modelo = N.modelos.find(m => m.id === N.perfilPor[cl.id]?.modelo_id);
+      const r = await api('nfse_emissoes', 'POST', { cliente_id: cl.id, envio_print_id: env.id, mes: mesSel, ano: anoSel, tomador_id: tomadorId,
+        c_trib_nac: modelo ? modelo.c_trib_nac : null, c_nbs: modelo ? modelo.c_nbs : null, descricao: 'Nota emitida fora do sistema', valor, situacao: 'fora', numero_nfse: numero });
+      if (!Array.isArray(r) || !r[0]) throw new Error('não consegui registrar a nota');
+      nota = r[0]; N.emissoes.push(nota);
+    }
+    // 3) PDF na pasta, número/valor na tarefa, declaração do Simples, lançamento marcado (o mesmo da emissão pelo sistema).
+    const b64 = await new Promise((ok, erro) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.onerror = erro; fr.readAsDataURL(arquivo); });
+    const avisos = await posEmissaoNfse({ ...nota, numero_nfse: numero, valor, tomador_id: tomadorId || nota.tomador_id, emitida_em: null }, { numero, pdf_b64: b64 }, true);
+    document.getElementById('ov-fora-fluxo').classList.remove('show');
+    toast(`Nota nº ${numero} registrada e guardada na pasta.${avisos.length ? ' Atenção: ' + avisos.join('; ') : ''}`, avisos.length ? 'error' : 'success');
+    await pagFluxoNotas();
+  } catch (x) { toast('Não consegui: ' + x.message, 'error'); }
+  finally { btn.disabled = false; btn.innerHTML = '<i class="ti ti-circle-check"></i> Registrar e guardar na pasta'; }
+}
+
+// ---- Configurar (o que se mexe de vez em quando) ----
+function abrirConfigFluxo() {
+  if (!document.getElementById('ov-config-fluxo')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-config-fluxo" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:620px;max-height:92vh;overflow-y:auto" id="config-fluxo"></div></div>`);
+  const area = (id, chave, padrao, rot, dica) => `<div class="field"><label>${rot} <span style="font-weight:400;color:#6B7280">${dica}</span></label><textarea id="${id}" rows="4" style="font-size:13px" onchange="localStorage.setItem('${chave}', this.value);toast('Mensagem salva.','success')">${escaparTexto(localStorage.getItem(chave) || padrao)}</textarea></div>`;
+  const ir2 = (aba, ic, rot) => `<button class="btn" onclick="document.getElementById('ov-config-fluxo').classList.remove('show');abaNfse='${aba}';ir('nfse')"><i class="ti ${ic}"></i> ${rot}</button>`;
+  document.getElementById('config-fluxo').innerHTML = `
+    <div class="modal-title"><i class="ti ti-settings"></i> Configurar</div>
+    <div class="modal-sub">Coisas que se mexe de vez em quando. O dia a dia fica na tela Notas do mês.</div>
+    <div style="font-weight:600;margin:6px 0">Mensagens do WhatsApp</div>
+    ${area('cf-msg-link', 'msg_link_print', MSG_LINK_PRINT_PADRAO, 'Link para mandar o print', '(use {link})')}
+    ${area('cf-msg-lembrete', 'msg_lembrete_print', MSG_LEMBRETE_PRINT_PADRAO, 'Lembrete', '(use {link})')}
+    ${area('cf-msg-nf', 'msg_whats_nf', MSG_WHATS_NF_PADRAO, 'Envio da nota', '({empresa} e {numero} são trocados sozinhos)')}
+    <div style="font-weight:600;margin:10px 0 6px">Cadastros das notas</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">${ir2('perfis', 'ti-users', 'Perfis dos clientes')}${ir2('tomadores', 'ti-building-store', 'Tomadores')}${ir2('modelos', 'ti-file-settings', 'Modelos de nota')}</div>
+    <div style="font-weight:600;margin:14px 0 6px">Telas completas (como antes)</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn" onclick="document.getElementById('ov-config-fluxo').classList.remove('show');ir('prints')"><i class="ti ti-photo-up"></i> Prints de Comissão</button>
+      <button class="btn" onclick="document.getElementById('ov-config-fluxo').classList.remove('show');abaNfse='emitir';ir('nfse')"><i class="ti ti-file-invoice"></i> Notas Fiscais</button></div>
+    <div class="modal-footer" style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn" onclick="document.getElementById('ov-config-fluxo').classList.remove('show')">Fechar</button></div>`;
+  document.getElementById('ov-config-fluxo').classList.add('show');
+}
+
+// ---- Relatório de notas emitidas (geral, por tomador, por cliente) ----
+async function abrirRelatorioNotas() {
+  if (!document.getElementById('ov-rel-notas')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-rel-notas" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:min(1100px,96vw);max-height:94vh;overflow-y:auto" id="rel-notas"></div></div>`);
+  const R = window._relNotas = window._relNotas || { de: [mesSel, anoSel], ate: [mesSel, anoSel], tomador: '', origem: '', busca: '' };
+  if (!window._nfse || !window._nfse.tomadores) {
+    const [tomadores, clientes] = await Promise.all([api('nfse_tomadores?order=nome'), api('clientes?select=id,razao_social,cnpj&order=razao_social')]);
+    window._nfse = Object.assign(window._nfse || {}, { tomadores: tomadores || [], todosClientes: clientes || [] });
+  }
+  const selMes = (id, v) => `<select id="${id}" style="height:34px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">${meses.map((m, i) => `<option value="${i}" ${i === v[0] ? 'selected' : ''}>${m}</option>`).join('')}</select>
+    <input id="${id}-ano" type="number" value="${v[1]}" style="height:34px;width:76px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px;padding:0 8px">`;
+  document.getElementById('rel-notas').innerHTML = `
+    <div class="modal-title"><i class="ti ti-report-analytics"></i> Relatório de notas emitidas</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 12px;font-size:13px">
+      <span>De</span>${selMes('rn-de', R.de)}<span>até</span>${selMes('rn-ate', R.ate)}
+      <select id="rn-tomador" style="height:34px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px;max-width:240px"><option value="">Todos os tomadores</option>${window._nfse.tomadores.map(t => `<option value="${t.id}" ${t.id === R.tomador ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}</option>`).join('')}</select>
+      <select id="rn-origem" style="height:34px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px"><option value="">Pelo sistema e fora</option><option value="emitida" ${R.origem === 'emitida' ? 'selected' : ''}>Só pelo sistema</option><option value="fora" ${R.origem === 'fora' ? 'selected' : ''}>Só fora do sistema</option></select>
+      <input id="rn-busca" placeholder="Cliente..." value="${escaparTexto(R.busca)}" style="height:34px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px;padding:0 8px;width:160px">
+      <button class="btn btn-navy" onclick="gerarRelatorioNotas()"><i class="ti ti-search"></i> Gerar</button>
+    </div>
+    <div id="rn-resultado"><div class="empty-state" style="padding:20px"><i class="ti ti-report"></i>Escolha os filtros e clique em Gerar.</div></div>
+    <div class="modal-footer" style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="document.getElementById('ov-rel-notas').classList.remove('show')">Fechar</button></div>`;
+  document.getElementById('ov-rel-notas').classList.add('show');
+  gerarRelatorioNotas();
+}
+async function gerarRelatorioNotas() {
+  const R = window._relNotas, v = id => document.getElementById(id).value;
+  R.de = [+v('rn-de'), +v('rn-de-ano')]; R.ate = [+v('rn-ate'), +v('rn-ate-ano')];
+  R.tomador = v('rn-tomador'); R.origem = v('rn-origem'); R.busca = v('rn-busca').trim();
+  const ini = R.de[1] * 12 + R.de[0], fim = R.ate[1] * 12 + R.ate[0];
+  if (fim < ini) { toast('O "até" está antes do "de".', 'error'); return; }
+  const box = document.getElementById('rn-resultado');
+  box.innerHTML = '<div style="padding:20px;text-align:center;color:#9CA3AF"><i class="ti ti-loader"></i> Buscando...</div>';
+  const res = await api(`nfse_emissoes?situacao=in.(${R.origem || 'emitida,fora'})&ano=gte.${R.de[1]}&ano=lte.${R.ate[1]}${R.tomador ? `&tomador_id=eq.${R.tomador}` : ''}&select=id,cliente_id,tomador_id,mes,ano,valor,situacao,numero_nfse,emitida_em&order=ano,mes`);
+  if (!Array.isArray(res)) { box.innerHTML = '<div class="empty-state">Não consegui buscar as notas.</div>'; return; }
+  const cliente = id => (window._nfse.todosClientes || []).find(c => c.id === id) || {};
+  const tomador = id => (window._nfse.tomadores || []).find(t => t.id === id) || {};
+  const linhas = res.filter(e => { const k = e.ano * 12 + e.mes; return k >= ini && k <= fim; })
+    .map(e => ({ e, cl: cliente(e.cliente_id), tom: tomador(e.tomador_id) }))
+    .filter(x => !R.busca || (x.cl.razao_social || '').toLowerCase().includes(R.busca.toLowerCase()))
+    .sort((a, b) => (a.e.ano * 12 + a.e.mes) - (b.e.ano * 12 + b.e.mes) || (a.cl.razao_social || '').localeCompare(b.cl.razao_social || ''));
+  R.linhas = linhas;
+  if (!linhas.length) { box.innerHTML = '<div class="empty-state" style="padding:20px"><i class="ti ti-filter-off"></i>Nenhuma nota com esses filtros.</div>'; return; }
+  const soma = l => l.reduce((s, x) => s + Number(x.e.valor || 0), 0);
+  const grupos = {};
+  linhas.forEach(x => { const k = x.tom.nome || '(sem tomador)'; (grupos[k] = grupos[k] || []).push(x); });
+  const sis = linhas.filter(x => x.e.situacao === 'emitida'), fora = linhas.filter(x => x.e.situacao === 'fora');
+  box.innerHTML = `
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+      <div class="metric" style="flex:1;min-width:160px;margin:0"><div class="metric-label">Notas</div><div class="metric-value">${linhas.length}</div><div class="metric-sub">${new Set(linhas.map(x => x.e.cliente_id)).size} cliente(s)</div></div>
+      <div class="metric" style="flex:1;min-width:160px;margin:0;border-left-color:var(--success)"><div class="metric-label">Total</div><div class="metric-value" style="font-size:20px">R$ ${valorNF(soma(linhas))}</div></div>
+      <div class="metric" style="flex:1;min-width:200px;margin:0"><div class="metric-label">Origem</div><div style="font-size:12.5px;margin-top:6px">Pelo sistema: <strong>${sis.length}</strong> · R$ ${valorNF(soma(sis))}<br>Fora do sistema: <strong>${fora.length}</strong> · R$ ${valorNF(soma(fora))}</div></div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-bottom:8px">
+      <button class="btn btn-sm" onclick="baixarRelatorioNotas()"><i class="ti ti-file-spreadsheet"></i> Baixar para Excel</button>
+      <button class="btn btn-sm" onclick="imprimirRelatorioNotas()"><i class="ti ti-printer"></i> Imprimir / PDF</button>
+    </div>
+    <div style="font-weight:600;font-size:13px;margin:4px 0">Por tomador</div>
+    <table class="table" style="margin-bottom:14px"><thead><tr><th>Tomador</th><th style="text-align:right">Notas</th><th style="text-align:right">Total</th></tr></thead><tbody>
+      ${Object.entries(grupos).sort((a, b) => soma(b[1]) - soma(a[1])).map(([k, l]) => `<tr><td>${escaparTexto(k)}</td><td style="text-align:right">${l.length}</td><td style="text-align:right;font-weight:600">R$ ${valorNF(soma(l))}</td></tr>`).join('')}
+    </tbody></table>
+    <div style="font-weight:600;font-size:13px;margin:4px 0">Notas</div>
+    <div style="max-height:46vh;overflow-y:auto"><table class="table"><thead><tr><th>Mês</th><th>Nº</th><th>Cliente</th><th>Tomador</th><th>Origem</th><th style="text-align:right">Valor</th></tr></thead><tbody>
+      ${linhas.map(x => `<tr><td>${String(x.e.mes + 1).padStart(2, '0')}/${x.e.ano}</td><td>${escaparTexto(String(x.e.numero_nfse || '').replace(/^0+/, '') || '—')}</td><td>${escaparTexto(x.cl.razao_social || '?')}</td><td style="font-size:12px">${escaparTexto(x.tom.nome || '—')}</td><td style="font-size:12px">${x.e.situacao === 'fora' ? 'fora do sistema' : 'sistema'}</td><td style="text-align:right">R$ ${valorNF(x.e.valor)}</td></tr>`).join('')}
+    </tbody></table></div>`;
+}
+function linhasPlanilhaRelatorio() {
+  return [['Mês', 'Nº da nota', 'Cliente', 'CNPJ do cliente', 'Tomador', 'CNPJ do tomador', 'Origem', 'Valor']].concat(window._relNotas.linhas.map(x => [
+    `${String(x.e.mes + 1).padStart(2, '0')}/${x.e.ano}`, String(x.e.numero_nfse || '').replace(/^0+/, ''), x.cl.razao_social || '', nfCnpj(x.cl.cnpj || ''),
+    x.tom.nome || '', nfCnpj(x.tom.cnpj || ''), x.e.situacao === 'fora' ? 'fora do sistema' : 'sistema', valorNF(x.e.valor)]));
+}
+function baixarRelatorioNotas() {
+  // CSV com ponto e vírgula e acentos (BOM): o Excel em português abre direto, com as colunas separadas.
+  const csv = '﻿' + linhasPlanilhaRelatorio().map(l => l.map(c => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
+  const R = window._relNotas, a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `Relatorio-notas-${String(R.de[0] + 1).padStart(2, '0')}-${R.de[1]}-a-${String(R.ate[0] + 1).padStart(2, '0')}-${R.ate[1]}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+function imprimirRelatorioNotas() {
+  const R = window._relNotas, l = linhasPlanilhaRelatorio();
+  const total = R.linhas.reduce((s, x) => s + Number(x.e.valor || 0), 0);
+  const tom = (window._nfse.tomadores || []).find(t => t.id === R.tomador);
+  const w = window.open('', '_blank');
+  if (!w) { toast('O navegador bloqueou a janela. Libere pop-ups para este site.', 'error'); return; }
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Relatório de notas</title><style>body{font-family:Arial,sans-serif;font-size:11px;margin:24px}h1{font-size:16px;margin:0 0 4px}table{border-collapse:collapse;width:100%;margin-top:10px}th,td{border:1px solid #ccc;padding:4px 6px;text-align:left}th{background:#12263F;color:#fff}td:last-child,th:last-child{text-align:right}.t{font-weight:bold;background:#f3f4f6}</style></head><body>
+    <h1>Estratégia Contábil — Relatório de notas emitidas</h1>
+    <div>Período: ${meses[R.de[0]]}/${R.de[1]} a ${meses[R.ate[0]]}/${R.ate[1]} · Tomador: ${escaparTexto(tom ? tom.nome : 'todos')} · ${R.linhas.length} nota(s) · Total R$ ${valorNF(total)}</div>
+    <table><thead><tr>${l[0].map(c => `<th>${escaparTexto(c)}</th>`).join('')}</tr></thead><tbody>
+    ${l.slice(1).map(r => `<tr>${r.map(c => `<td>${escaparTexto(c)}</td>`).join('')}</tr>`).join('')}
+    <tr class="t"><td colspan="7">Total</td><td>R$ ${valorNF(total)}</td></tr></tbody></table>
+    <script>setTimeout(()=>print(),300)<\/script></body></html>`);
+  w.document.close();
+}
+
 // ---- TABELA OFICIAL: item da lista de serviços (LC 116) -> NBS ----
 // Fonte: Portal Nacional da NFS-e, documentação técnica da Reforma (RTC), Anexo VIII v1.01.00 (correlação)
 // https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc (conferida em 20/10/2026; a mesma da página "Consulta Rápida NFS-e").

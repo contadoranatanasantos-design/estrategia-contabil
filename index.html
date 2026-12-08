@@ -9384,6 +9384,7 @@ async function gerarRelatorioNotas() {
     .sort((a, b) => (a.e.ano * 12 + a.e.mes) - (b.e.ano * 12 + b.e.mes) || (a.cl.razao_social || '').localeCompare(b.cl.razao_social || ''));
   R.linhas = linhas;
   if (!linhas.length) { box.innerHTML = '<div class="empty-state" style="padding:20px"><i class="ti ti-filter-off"></i>Nenhuma nota com esses filtros.</div>'; return; }
+  await carregarTarefaRelatorioNotas(linhas);
   const soma = l => l.reduce((s, x) => s + Number(x.e.valor || 0), 0);
   const grupos = {};
   linhas.forEach(x => { const k = x.tom.nome || '(sem tomador)'; (grupos[k] = grupos[k] || []).push(x); });
@@ -9402,10 +9403,83 @@ async function gerarRelatorioNotas() {
     <table class="table" style="margin-bottom:14px"><thead><tr><th>Tomador</th><th style="text-align:right">Notas</th><th style="text-align:right">Total</th></tr></thead><tbody>
       ${Object.entries(grupos).sort((a, b) => soma(b[1]) - soma(a[1])).map(([k, l]) => `<tr><td>${escaparTexto(k)}</td><td style="text-align:right">${l.length}</td><td style="text-align:right;font-weight:600">R$ ${valorNF(soma(l))}</td></tr>`).join('')}
     </tbody></table>
-    <div style="font-weight:600;font-size:13px;margin:4px 0">Notas</div>
-    <div style="max-height:46vh;overflow-y:auto"><table class="table"><thead><tr><th>Mês</th><th>Nº</th><th>Cliente</th><th>Tomador</th><th>Origem</th><th style="text-align:right">Valor</th></tr></thead><tbody>
-      ${linhas.map(x => `<tr><td>${String(x.e.mes + 1).padStart(2, '0')}/${x.e.ano}</td><td>${escaparTexto(String(x.e.numero_nfse || '').replace(/^0+/, '') || '—')}</td><td>${escaparTexto(x.cl.razao_social || '?')}</td><td style="font-size:12px">${escaparTexto(x.tom.nome || '—')}</td><td style="font-size:12px">${x.e.situacao === 'fora' ? 'fora do sistema' : 'sistema'}</td><td style="text-align:right">R$ ${valorNF(x.e.valor)}</td></tr>`).join('')}
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0">
+      <div style="font-weight:600;font-size:13px">Notas</div>
+      ${R.tarefa ? `<span id="rn-sel-txt" style="font-size:12px;color:#6B7280;margin-left:auto">Marque as notas que você conferiu</span>
+      <button class="btn btn-sm btn-success" onclick="marcarTarefaRelatorioNotas(true)"><i class="ti ti-checks"></i> Marcar tarefa como feita</button>
+      <button class="btn btn-sm" onclick="marcarTarefaRelatorioNotas(false)" title="Volta a tarefa para pendente"><i class="ti ti-arrow-back-up"></i> Voltar para pendente</button>`
+      : '<span style="font-size:12px;color:#6B7280;margin-left:auto">Não achei a tarefa de emissão de nota.</span>'}
+    </div>
+    <div style="max-height:46vh;overflow-y:auto"><table class="table"><thead><tr>${R.tarefa ? '<th style="width:28px"><input type="checkbox" id="rn-sel-todas" title="Marcar todas" onchange="selTodasRelatorioNotas(this.checked)"></th>' : ''}<th>Mês</th><th>Nº</th><th>Cliente</th><th>Tomador</th><th>Origem</th><th style="text-align:right">Valor</th>${R.tarefa ? '<th>Tarefa</th>' : ''}</tr></thead><tbody>
+      ${linhas.map((x, i) => `<tr>${R.tarefa ? `<td><input type="checkbox" class="rn-sel" value="${i}" onchange="contarSelRelatorioNotas()"></td>` : ''}<td>${String(x.e.mes + 1).padStart(2, '0')}/${x.e.ano}</td><td>${escaparTexto(String(x.e.numero_nfse || '').replace(/^0+/, '') || '—')}</td><td>${escaparTexto(x.cl.razao_social || '?')}</td><td style="font-size:12px">${escaparTexto(x.tom.nome || '—')}</td><td style="font-size:12px">${x.e.situacao === 'fora' ? 'fora do sistema' : 'sistema'}</td><td style="text-align:right">R$ ${valorNF(x.e.valor)}</td>${R.tarefa ? `<td>${tarefaFeitaRelatorio(x) ? '<span class="badge badge-success">Feito</span>' : '<span class="badge badge-warning">Pendente</span>'}</td>` : ''}</tr>`).join('')}
     </tbody></table></div>`;
+}
+// ---- Relatório: marcar a tarefa EMISSÃO DE NOTA FISCAL como feita (Gestão de Tarefas) ----
+// A tarefa é a mesma em que a emissão já lança número e valor (posEmissaoNfse): mês da emissão da nota.
+function mesTarefaRelatorio(x) {
+  const d = x.e.emitida_em ? new Date(x.e.emitida_em) : null;
+  return d && !isNaN(d) ? [d.getMonth(), d.getFullYear()] : [x.e.mes, x.e.ano];
+}
+function tarefaFeitaRelatorio(x) {
+  const [m, a] = mesTarefaRelatorio(x);
+  return !!(window._relNotas.feitos || {})[`${x.e.cliente_id}|${m}|${a}`];
+}
+async function carregarTarefaRelatorioNotas(linhas) {
+  const R = window._relNotas;
+  R.tarefa = null; R.feitos = {};
+  try {
+    const tarefas = await api('obrigacoes?precisa_nf=eq.true&select=id,nome,prazo_final&order=prazo');
+    R.tarefa = (Array.isArray(tarefas) ? tarefas : []).find(t => t.prazo_final) || (tarefas || [])[0] || null;
+    if (!R.tarefa) return;
+    const anos = linhas.map(x => mesTarefaRelatorio(x)[1]);
+    const dem = await api(`demandas?obrigacao_id=eq.${R.tarefa.id}&ano=gte.${Math.min(...anos)}&ano=lte.${Math.max(...anos)}&select=cliente_id,mes,ano,feito`);
+    (Array.isArray(dem) ? dem : []).forEach(d => { if (d.feito) R.feitos[`${d.cliente_id}|${d.mes}|${d.ano}`] = true; });
+  } catch (x) { R.tarefa = null; }
+}
+function selTodasRelatorioNotas(marcar) {
+  document.querySelectorAll('.rn-sel').forEach(c => { c.checked = marcar; });
+  contarSelRelatorioNotas();
+}
+function contarSelRelatorioNotas() {
+  const todas = [...document.querySelectorAll('.rn-sel')], n = todas.filter(c => c.checked).length;
+  const t = document.getElementById('rn-sel-txt');
+  if (t) t.textContent = n ? `${n} nota(s) marcada(s)` : 'Marque as notas que você conferiu';
+  const m = document.getElementById('rn-sel-todas');
+  if (m) { m.checked = n > 0 && n === todas.length; m.indeterminate = n > 0 && n < todas.length; }
+}
+async function marcarTarefaRelatorioNotas(feito) {
+  const R = window._relNotas;
+  const sel = [...document.querySelectorAll('.rn-sel:checked')].map(c => R.linhas[+c.value]).filter(Boolean);
+  if (!sel.length) { toast('Marque pelo menos uma nota na lista.', 'error'); return; }
+  // Um cliente com 2 notas no mês é uma tarefa só.
+  const alvos = {};
+  sel.forEach(x => { const [m, a] = mesTarefaRelatorio(x); alvos[`${x.e.cliente_id}|${m}|${a}`] = { cliente_id: x.e.cliente_id, mes: m, ano: a }; });
+  const lista = Object.values(alvos);
+  const nomeTarefa = R.tarefa.nome || 'EMISSÃO DE NOTA FISCAL';
+  if (!confirm(feito
+    ? `Marcar ${lista.length} cliente(s) como FEITO na tarefa "${nomeTarefa}" (Gestão de Tarefas)?
+
+Faça isso só depois de conferir as notas.`
+    : `Voltar ${lista.length} cliente(s) para PENDENTE na tarefa "${nomeTarefa}"?`)) return;
+  const t = document.getElementById('rn-sel-txt');
+  if (t) t.textContent = `Salvando ${lista.length} cliente(s)...`;
+  const hoje = new Date().toISOString().split('T')[0];
+  let erros = 0;
+  for (let i = 0; i < lista.length; i += 10) {
+    await Promise.all(lista.slice(i, i + 10).map(async c => {
+      try {
+        const ja = await api(`demandas?cliente_id=eq.${c.cliente_id}&obrigacao_id=eq.${R.tarefa.id}&mes=eq.${c.mes}&ano=eq.${c.ano}&select=id`);
+        const corpo = { feito, data_conclusao: feito ? hoje : null };
+        const r = Array.isArray(ja) && ja.length
+          ? await api(`demandas?id=eq.${ja[0].id}`, 'PATCH', corpo)
+          : await api('demandas', 'POST', { cliente_id: c.cliente_id, obrigacao_id: R.tarefa.id, mes: c.mes, ano: c.ano, ...corpo });
+        if (!Array.isArray(r) || !r.length) erros++;
+      } catch (x) { erros++; }
+    }));
+  }
+  if (erros) toast(`${lista.length - erros} salvo(s); ${erros} não salvaram. Tente de novo.`, 'error');
+  else toast(feito ? `${lista.length} cliente(s) marcado(s) como feito na tarefa!` : `${lista.length} cliente(s) voltaram para pendente.`, 'success');
+  await gerarRelatorioNotas();
 }
 function linhasPlanilhaRelatorio() {
   return [['Mês', 'Nº da nota', 'Cliente', 'CNPJ do cliente', 'Tomador', 'CNPJ do tomador', 'Origem', 'Valor']].concat(window._relNotas.linhas.map(x => [

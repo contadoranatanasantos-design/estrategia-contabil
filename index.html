@@ -1562,6 +1562,7 @@ async function verDemanda(obId, obNome) {
   window._finalAindaNaoChegou = !!dataFinal && hojeTela < dataFinal;
   window._diaFinalTarefa = dividida ? obDados.prazo_final : '';
   if (!window._filtroMomento || window._filtroMomento.obId !== obId) window._filtroMomento = { obId, valor: '' };
+  if (!window._filtroSituacao || window._filtroSituacao.obId !== obId) window._filtroSituacao = { obId, valor: '' };
   const c = document.getElementById('content');
   c.innerHTML = `
     <div class="page-header no-print">
@@ -1601,6 +1602,10 @@ async function verDemanda(obId, obNome) {
         <span style="font-size:13px;color:#6B7280">Mostrar:</span>
         ${[['', 'Todas'], ['inicio', 'Início do mês'], ['final', 'Final do mês'], ['definir', 'Sem marcador']].map(([v, t]) => `<button class="btn btn-sm" data-momento="${v}" data-rotulo="${t}" onclick="filtrarMomento('${v}')">${t}</button>`).join('')}
       </div>` : ''}
+      <div class="no-print" id="filtro-situacao" style="display:flex;align-items:center;gap:8px;padding:0 20px 12px;flex-wrap:wrap">
+        <span style="font-size:13px;color:#6B7280">Situação:</span>
+        ${[['', 'Todas'], ['pendente', 'Pendentes'], ['feito', 'Feitas']].map(([v, t]) => `<button class="btn btn-sm" data-situacao="${v}" data-rotulo="${t}" onclick="filtrarSituacaoDemanda('${v}')">${t}</button>`).join('')}
+      </div>
       <div class="no-print" style="display:flex;align-items:center;gap:8px;padding:0 20px 12px;flex-wrap:wrap">
         <span id="barra-demanda-texto" style="font-size:13px;color:#6B7280;margin-right:4px">Marque as empresas na tabela para dar baixa de uma vez</span>
         <button class="btn btn-sm btn-success" onclick="marcarSelecionadasDemanda(true,'${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-check"></i> Marcar selecionadas como Feito</button>
@@ -1711,7 +1716,7 @@ async function verDemanda(obId, obNome) {
       </div>
     </div>`;
   document.querySelectorAll('.obs-demanda-input').forEach(ajustarAlturaObs);
-  if (dividida) filtrarMomento(window._filtroMomento.valor);
+  if (dividida) filtrarMomento(window._filtroMomento.valor); else filtrarEmpresasDemanda();
   atualizarAvisoEtapas();
   fixarCabecalhoDemanda();
   if (!window._fixarCabecalhoOuvindo) { window.addEventListener('resize', fixarCabecalhoDemanda); window._fixarCabecalhoOuvindo = true; }
@@ -1972,12 +1977,30 @@ function linhasDemandaVisiveis() {
   return [...document.querySelectorAll('.sel-demanda')].filter(c => c.closest('tr').style.display !== 'none');
 }
 
+// Filtro Situação (Todas / Pendentes / Feitas): soma com o Mostrar (início/final) e com a busca.
+function filtrarSituacaoDemanda(valor) {
+  window._filtroSituacao.valor = valor;
+  filtrarEmpresasDemanda();
+}
+function atualizarContagemSituacao(doMomento) {
+  const linhas = [...document.querySelectorAll('.sel-demanda')].map(c => c.closest('tr')).filter(doMomento);
+  const sit = window._filtroSituacao ? window._filtroSituacao.valor : '';
+  document.querySelectorAll('#filtro-situacao button').forEach(b => {
+    const v = b.dataset.situacao;
+    const n = linhas.filter(tr => !v || (v === 'feito') === (tr.dataset.feito === '1')).length;
+    b.textContent = `${b.dataset.rotulo} (${n})`;
+    b.classList.toggle('btn-navy', sit === v);
+  });
+}
 function filtrarEmpresasDemanda() {
   const termo = (document.getElementById('busca-demanda-empresa')?.value || '').trim().toLowerCase();
   const filtro = document.getElementById('filtro-momento') ? window._filtroMomento.valor : '';
+  const sit = document.getElementById('filtro-situacao') && window._filtroSituacao ? window._filtroSituacao.valor : '';
+  const doMomento = tr => !filtro || (filtro === 'definir' ? !tr.dataset.momento : tr.dataset.momento === filtro);
+  atualizarContagemSituacao(doMomento);
   document.querySelectorAll('.sel-demanda').forEach(c => {
     const tr = c.closest('tr');
-    const doGrupo = !filtro || (filtro === 'definir' ? !tr.dataset.momento : tr.dataset.momento === filtro);
+    const doGrupo = doMomento(tr) && (!sit || (sit === 'feito') === (tr.dataset.feito === '1'));
     tr.style.display = doGrupo && tr.children[1].textContent.toLowerCase().includes(termo) ? '' : 'none';
     // Empresa escondida pelo filtro não fica marcada (evita dar baixa em quem não está na tela).
     if (!doGrupo) c.checked = false;

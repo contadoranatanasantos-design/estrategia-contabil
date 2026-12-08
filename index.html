@@ -7783,7 +7783,7 @@ function cartaoNotaNfse(e) {
           </select></div>
         <div style="font-size:12px;color:#4B5563;line-height:1.7;padding-top:18px">
           Código ${nfCTrib(e.c_trib_nac)} / ${e.c_trib_mun || '-'} · NBS ${nfNbs(e.c_nbs)}<br>
-          Local da prestação: ${escaparTexto(mun)} · ISS não retido · ${p.regime === 'MEI' ? 'MEI' : 'Simples ' + String(e.p_tot_trib_sn ?? '').replace('.', ',') + '%'} · Competência: data da emissão
+          Local da prestação: ${escaparTexto(mun)} · ${(window._nfse.tomadores.find(t => t.id === e.tomador_id) || {}).retem_iss ? `<strong style="color:#B45309">ISS retido pelo tomador ${p.p_aliq_iss != null ? String(p.p_aliq_iss).replace('.', ',') + '%' : '(falta a alíquota no perfil)'}</strong>` : 'ISS não retido'} · ${p.regime === 'MEI' ? 'MEI' : 'Simples ' + String(e.p_tot_trib_sn ?? '').replace('.', ',') + '%'} · Competência: data da emissão
         </div>
       </div>
       <div class="field" style="margin:10px 0 0"><label>Descrição do serviço</label>
@@ -8598,6 +8598,7 @@ async function abrirPerfilNfse(clienteId) {
     tomador_padrao_id: p.tomador_padrao_id || '',
     c_mun: p.c_mun || '',
     c_trib_mun: p.c_trib_mun || nfseCTribMunSugerido(p.c_mun, p.modelo_id || sug?.id),
+    p_aliq_iss: p.p_aliq_iss ?? '',
     regime: p.regime || nfseRegimePadrao(cl),
     observacao: p.observacao || ''
   };
@@ -8623,6 +8624,9 @@ async function abrirPerfilNfse(clienteId) {
         <input id="nfp-ctribmun" value="${escaparTexto(rascunho.c_trib_mun)}" maxlength="3" placeholder="em branco = não usa" oninput="window._nfsePerfil.ctribManual=true;atualizarPerfilNfse()">
         <div style="font-size:11px;color:#6B7280;margin-top:3px">É o número depois da barra em "10.09.01 / 010" na última nota do cliente. Em branco = sem código municipal.</div></div>
     </div>
+    <div class="field"><label>Alíquota do ISS quando o tomador retém (%) <span style="font-weight:400;color:#6B7280">(só para quem presta serviço a tomador que retém, ex.: órgão público)</span></label>
+      <input id="nfp-aliqiss" value="${rascunho.p_aliq_iss === '' || rascunho.p_aliq_iss == null ? '' : String(rascunho.p_aliq_iss).replace('.', ',')}" inputmode="decimal" placeholder="ex.: 2,00 — em branco = não usa" oninput="atualizarPerfilNfse()" style="max-width:220px">
+      <div style="font-size:11px;color:#6B7280;margin-top:3px">É a alíquota do ISS do cliente no Simples. A Receita aceita de 1,80% a 5,00%.</div></div>
     <div id="nfp-cnaes"></div>
     <div class="field"><label>Observação (só para o escritório)</label><input id="nfp-obs" value="${escaparTexto(rascunho.observacao)}" oninput="atualizarPerfilNfse()"></div>
     <div id="nfp-cert"></div>
@@ -8754,6 +8758,8 @@ function atualizarPerfilNfse() {
   if (!st.ctribManual) document.getElementById('nfp-ctribmun').value = nfseCTribMunSugerido(rascunho.c_mun, rascunho.modelo_id);
   rascunho.c_trib_mun = nfDig(document.getElementById('nfp-ctribmun').value);
   rascunho.observacao = document.getElementById('nfp-obs').value;
+  const aliq = numBR(document.getElementById('nfp-aliqiss')?.value || '');
+  rascunho.p_aliq_iss = isNaN(aliq) ? '' : aliq;
   const modelo = window._nfse.modelos.find(m => m.id === rascunho.modelo_id);
   const tom = window._nfse.tomadores.find(t => t.id === rascunho.tomador_padrao_id);
   const { bloqueios, avisos } = nfseSituacao(cl, rascunho);
@@ -8770,8 +8776,11 @@ function atualizarPerfilNfse() {
         ${linha('Local da prestação', `${escaparTexto(mun)} <span style="color:#9CA3AF">(sempre o município do cliente)</span>`)}
         ${linha('Código de tributação', modelo ? `${nfCTrib(modelo.c_trib_nac)} / ${rascunho.c_trib_mun || '-'} — ${escaparTexto(nfseItemLc(modelo.c_trib_nac)?.descricao || 'item fora da tabela oficial: confira o código')}` : '—')}
         ${linha('NBS', modelo?.c_nbs ? `${nfNbs(modelo.c_nbs)} — ${escaparTexto((nfseItemLc(modelo.c_trib_nac)?.nbs.find(([c]) => c === nfDig(modelo.c_nbs)) || [, 'NBS fora da lista oficial deste item: confira'])[1])}` : '—')}
-        ${linha('ISS', 'não retido')}
-        ${linha('Simples', rascunho.regime === 'MEI' ? 'MEI — sem alíquota na nota' : `alíquota do Simples ${String(modelo?.p_tot_trib_sn ?? 6).replace('.', ',')}% (alíquota do ISS não é informada)`)}
+        ${linha('ISS', tom && tom.retem_iss
+          ? (rascunho.regime === 'MEI' ? '<span style="color:var(--danger)">o tomador retém o ISS, mas MEI não pode ter retenção (E0583)</span>'
+            : rascunho.p_aliq_iss !== '' ? `<strong>retido pelo tomador</strong> · alíquota ${String(rascunho.p_aliq_iss).replace('.', ',')}%` : '<span style="color:var(--danger)">o tomador retém o ISS: falta a alíquota do ISS acima</span>')
+          : `não retido${rascunho.p_aliq_iss !== '' ? ` <span style="color:#9CA3AF">(retido com ${String(rascunho.p_aliq_iss).replace('.', ',')}% quando o tomador da nota retém)</span>` : ''}`)}
+        ${linha('Simples', rascunho.regime === 'MEI' ? 'MEI — sem alíquota na nota' : `alíquota do Simples ${String(modelo?.p_tot_trib_sn ?? 6).replace('.', ',')}%`)}
         ${linha('Tomador', tom ? `${escaparTexto(tom.nome)} — ${nfCnpj(tom.cnpj)} · ${escaparTexto(tom.municipio || '')}/${escaparTexto(tom.uf || '')}` : 'sem padrão: você escolhe em cada nota (prévia)')}
         ${linha('Descrição', desc)}
       </table>
@@ -8789,6 +8798,7 @@ async function salvarPerfilNfse(conferir) {
   if (conferir && nfseSituacao(cl, rascunho).bloqueios.length) { toast('Resolva as pendências antes de conferir.', 'error'); return; }
   if (rascunho.c_mun && !/^\d{7}$/.test(rascunho.c_mun)) { toast('O código do município tem 7 números.', 'error'); return; }
   if (rascunho.c_trib_mun && !/^\d{3}$/.test(rascunho.c_trib_mun)) { toast('O código de tributação municipal tem 3 números (ex.: 010).', 'error'); return; }
+  if (rascunho.p_aliq_iss !== '' && !(rascunho.p_aliq_iss >= 1.8 && rascunho.p_aliq_iss <= 5)) { toast('A alíquota do ISS retido vai de 1,80% a 5,00% (regras da Receita).', 'error'); return; }
   const anterior = window._nfse.perfilPor[cl.id];
   const dados = {
     modelo_id: rascunho.modelo_id || null,
@@ -8797,6 +8807,7 @@ async function salvarPerfilNfse(conferir) {
     c_trib_mun: rascunho.c_trib_mun || null,
     regime: rascunho.regime || null,
     observacao: rascunho.observacao || null,
+    ...((rascunho.p_aliq_iss !== '' || Object.values(window._nfse.perfilPor).some(x => 'p_aliq_iss' in x)) ? { p_aliq_iss: rascunho.p_aliq_iss === '' ? null : rascunho.p_aliq_iss } : {}),
     atualizado_em: new Date().toISOString(),
     // Mudou algo e não clicou em "Perfil conferido"? Volta para "falta conferir".
     conferido_em: conferir ? new Date().toISOString() : null
@@ -8863,6 +8874,9 @@ function abrirTomadorNfse(id) {
       </select></div>
     <div class="field" id="nft-livre" style="${t.tipo_descricao === 'comissao_premio_total' ? 'display:none' : ''}"><label>Texto padrão (use {mes} para o mês da comissão; dá para mudar em cada nota)</label>
       <textarea id="nft-desc">${escaparTexto(t.descricao_padrao || '')}</textarea></div>
+    <label style="display:flex;gap:8px;align-items:flex-start;background:#F8F9FB;border-radius:8px;padding:10px 12px;font-size:13px;cursor:pointer;margin-bottom:8px">
+      <input type="checkbox" id="nft-retem" ${t.retem_iss ? 'checked' : ''} style="margin-top:2px">
+      <span><strong>Este tomador retém o ISS</strong> (ex.: órgão público). A nota sai com "ISS retido pelo tomador" e a alíquota do ISS que está no <strong>perfil de cada cliente</strong>. MEI não pode ter retenção (regra E0583 da Receita).</span></label>
     <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end">
       <button class="btn" onclick="fecharModal('ov-nfse')">Cancelar</button>
       <button class="btn btn-navy" onclick="salvarTomadorNfse(${id ? `'${id}'` : ''})"><i class="ti ti-device-floppy"></i> Salvar</button>
@@ -8899,6 +8913,10 @@ async function salvarTomadorNfse(id) {
   if (!/^\d{7}$/.test(dados.c_mun || '')) { toast('Falta o código IBGE do município (7 números). Ele é obrigatório na nota.', 'error'); return; }
   if (!/^\d{8}$/.test(dados.cep || '')) { toast('Falta o CEP do tomador (8 números).', 'error'); return; }
   if (window._nfse.tomadores.some(t => t.cnpj === dados.cnpj && t.id !== id)) { toast('Esse CNPJ já está cadastrado como tomador.', 'error'); return; }
+  // "Retém o ISS" só vai para o banco depois do SQL adicionar_iss_retido.sql (sem ele, a coluna não existe).
+  const retem = document.getElementById('nft-retem').checked;
+  if (window._nfse.tomadores.some(t => 'retem_iss' in t)) dados.retem_iss = retem;
+  else if (retem) { toast('Para marcar "retém o ISS", rode antes no Supabase o arquivo adicionar_iss_retido.sql.', 'error'); return; }
   const res = id ? await api(`nfse_tomadores?id=eq.${id}`, 'PATCH', dados) : await api('nfse_tomadores', 'POST', dados);
   if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar o tomador.', 'error'); return; }
   const lista = window._nfse.tomadores.filter(t => t.id !== res[0].id);

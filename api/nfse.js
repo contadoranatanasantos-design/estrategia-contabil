@@ -73,6 +73,11 @@ function montarInfDps(d) {
   if (!/^\d{6}$/.test(s.cTribNac)) throw new ErroNfse('Código de tributação nacional inválido.');
   if (s.cTribMun && !/^\d{3}$/.test(s.cTribMun)) throw new ErroNfse('Código de tributação municipal inválido.');
   if (s.cNBS && !/^\d{9}$/.test(s.cNBS)) throw new ErroNfse('Código NBS inválido.');
+  // ISS retido pelo tomador (ex.: órgão público). Anexo I: E0583 = MEI não pode ter retenção;
+  // E0621/E0628 = ME/EPP com retenção informa pAliq (mínimo 1,8%); E0595 = máximo 5%.
+  const retido = !!d.issRetido;
+  if (retido && mei) throw new ErroNfse('MEI não pode ter ISS retido (regra E0583 da Receita). Desmarque "retém o ISS" no tomador ou emita fora do sistema.');
+  if (retido && !(Number(d.pAliqIss) >= 1.8 && Number(d.pAliqIss) <= 5)) throw new ErroNfse('ISS retido: informe no perfil do cliente a alíquota do ISS (entre 1,80% e 5,00%).');
   const novo = d.leiaute === 'novo';
   const desc = limpo(s.descricao, 2000);
   if (!desc) throw new ErroNfse('A descrição do serviço está vazia.');
@@ -108,7 +113,8 @@ function montarInfDps(d) {
   const valores =
     grupo('vServPrest', tag('vServ', dinheiro(d.valor))) +
     grupo('trib',
-      grupo('tribMun', tag('tribISSQN', '1') + tag('tpRetISSQN', '1')) +   // tributável; ISS NÃO retido. Sem pAliq (regra 509 do Anexo I)
+      // tributável; tpRetISSQN 1 = não retido (sem pAliq, regra 509 do Anexo I); 2 = retido pelo tomador (com pAliq, regras 508/510)
+      grupo('tribMun', tag('tribISSQN', '1') + (retido ? tag('tpRetISSQN', '2') + tag('pAliq', Number(d.pAliqIss).toFixed(2)) : tag('tpRetISSQN', '1'))) +
       grupo('totTrib', mei ? tag('indTotTrib', '0')                      // E0710: MEI não informa pTotTribSN
                            : tag('pTotTribSN', Number(d.pTotTribSN).toFixed(2)))); // E0712: ME/EPP não informa indTotTrib
 
@@ -338,7 +344,8 @@ async function carregarNota(token, emissaoId) {
       prestador: { cnpj: cl.cnpj, im: cl.inscricao_municipal, regime: perfil.regime },
       tomador: { cnpj: tom.cnpj, nome: tom.nome, cMun: tom.c_mun, cep: tom.cep, logradouro: tom.logradouro, numero: tom.numero, complemento: tom.complemento, bairro: tom.bairro },
       servico: { cTribNac: e.c_trib_nac, cTribMun: e.c_trib_mun || perfil.c_trib_mun || '', cNBS: e.c_nbs, descricao: e.descricao },
-      valor: e.valor, pTotTribSN: e.p_tot_trib_sn
+      valor: e.valor, pTotTribSN: e.p_tot_trib_sn,
+      issRetido: !!tom.retem_iss, pAliqIss: perfil.p_aliq_iss
     }
   };
 }

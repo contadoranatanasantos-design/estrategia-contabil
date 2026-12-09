@@ -8410,6 +8410,22 @@ async function guardarPdfNfse(e, pdf) {
   await api('documentos', 'POST', { cliente_id: e.cliente_id, mes: mesDoc, ano: anoDoc, nome_arquivo: nome, tipo: 'nf', storage_path: caminho });
 }
 
+// Guarda também o XML da NFS-e (o que a Receita devolveu) na pasta de notas: é ele que o Domínio importa
+// (Arquivos > Configuração de Importação > NFS-e Arquivo XML - Padrão Nacional).
+const nomeXmlNfse = e => `NF ${numeroNotaNfse(e).padStart(2, '0')}.xml`;
+async function guardarXmlNfse(e) {
+  const { mesDoc, anoDoc } = mesAnoNfse(e);
+  const nome = nomeXmlNfse(e);
+  if (await documentoJaExiste(e.cliente_id, 'nf', null, nome, mesDoc, anoDoc)) return;
+  const linha = await api(`nfse_emissoes?id=eq.${e.id}&select=xml_nfse`);
+  const xml = Array.isArray(linha) && linha[0] && linha[0].xml_nfse;
+  if (!xml) throw new Error('sem XML');
+  const caminho = `${e.cliente_id}/${anoDoc}-${String(mesDoc + 1).padStart(2, '0')}/${Date.now()}-${sanitizarNomeArquivo(nome)}`;
+  const up = await storageFetch(`/object/documentos/${caminho}`, { method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: new Blob([xml], { type: 'text/xml' }) });
+  if (!up.ok) throw new Error('upload');
+  await api('documentos', 'POST', { cliente_id: e.cliente_id, mes: mesDoc, ano: anoDoc, nome_arquivo: nome, tipo: 'nf', storage_path: caminho });
+}
+
 // Depois de emitida: o mesmo que a importação de notas faz (PDF na pasta, número/valor na tarefa,
 // declaração do Simples) e o print marcado como "Nota emitida".
 async function posEmissaoNfse(e, r, silencioso) {
@@ -8428,6 +8444,10 @@ async function posEmissaoNfse(e, r, silencioso) {
       await guardarPdfNfse({ ...e, numero_nfse: r.numero || e.numero_nfse }, pdf);
     } catch (x) { avisos.push('o PDF não foi para a pasta (use o botão "PDF da nota")'); }
   } else avisos.push('o PDF não foi gerado (' + (motivoPdf || 'erro desconhecido') + ')');
+  // 1b) XML na mesma pasta (para importar no Domínio)
+  try {
+    await guardarXmlNfse({ ...e, numero_nfse: r.numero || e.numero_nfse });
+  } catch (x) { avisos.push(x.message === 'sem XML' ? 'o XML da nota não ficou guardado no sistema' : 'o XML não foi para a pasta'); }
   // 2) Número e valor na tarefa de emissão de nota
   try {
     const tarefas = await api('obrigacoes?precisa_nf=eq.true&select=id,prazo_final&order=prazo');

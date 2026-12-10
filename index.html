@@ -743,6 +743,39 @@ async function carregarObrigacoesModal(selectedIds=[]) {
     </div>`).join('');
 }
 
+// Consulta pública do CNPJ (dados da Receita Federal). A BrasilAPI às vezes falha ou limita consultas seguidas
+// (10/12/2026: "Não achei esse CNPJ" com o CNPJ certo). Então: BrasilAPI, de novo após 1,5 s, e, se ainda falhar,
+// a CNPJ.ws (publica.cnpj.ws), convertida para os mesmos campos. Devolve algo com .ok e .json(), como o fetch.
+function cnpjWsParaBrasilApi(d) {
+  const e = d.estabelecimento || {}, ap = e.atividade_principal || {};
+  const cnae = c => String(c && (c.subclasse || c.id) || '').replace(/\D/g, '');
+  return {
+    cnpj: e.cnpj, razao_social: d.razao_social, nome_fantasia: e.nome_fantasia || '', data_inicio_atividade: e.data_inicio_atividade,
+    descricao_situacao_cadastral: String(e.situacao_cadastral || '').toUpperCase(),
+    cep: e.cep, descricao_tipo_de_logradouro: e.tipo_logradouro || '', logradouro: e.logradouro || '', numero: e.numero || '',
+    complemento: e.complemento || '', bairro: e.bairro || '',
+    municipio: String((e.cidade || {}).nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase(),
+    uf: (e.estado || {}).sigla || '', codigo_municipio_ibge: (e.cidade || {}).ibge_id || null,
+    ddd_telefone_1: e.ddd1 && e.telefone1 ? `${e.ddd1}${e.telefone1}` : '', email: e.email || '',
+    cnae_fiscal: cnae(ap) ? Number(cnae(ap)) : null, cnae_fiscal_descricao: ap.descricao || '',
+    cnaes_secundarios: (e.atividades_secundarias || []).map(x => ({ codigo: Number(cnae(x)), descricao: x.descricao || '' })),
+    opcao_pelo_simples: d.simples ? /^s/i.test(d.simples.simples || '') : null,
+    qsa: (d.socios || []).map(x => ({ nome_socio: x.nome, qualificacao_socio: (x.qualificacao_socio || {}).descricao || '' }))
+  };
+}
+async function fetchCnpj(cnpj) {
+  cnpj = String(cnpj || '').replace(/\D/g, '');
+  const tentar = async url => { try { const r = await fetch(url); return r.ok ? await r.json() : (r.status === 404 ? 404 : null); } catch (x) { return null; } };
+  let d = await tentar(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`);
+  if (d === null) { await new Promise(r => setTimeout(r, 1500)); d = await tentar(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`); }
+  if (d === null || d === 404) {
+    const w = await tentar(`https://publica.cnpj.ws/cnpj/${cnpj}`);
+    if (w && w !== 404 && w.razao_social) d = cnpjWsParaBrasilApi(w);
+  }
+  const ok = !!(d && d !== 404 && d.razao_social);
+  return { ok, status: ok ? 200 : 404, json: async () => d };
+}
+
 async function buscarCNPJ() {
   const cnpjInput = document.getElementById('c-cnpj');
   const status = document.getElementById('cnpj-status');
@@ -751,7 +784,7 @@ async function buscarCNPJ() {
   status.textContent = 'Buscando dados na Receita Federal...';
   status.style.color = '#9CA3AF';
   try {
-    const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpjNumeros}`);
+    const r = await fetchCnpj(cnpjNumeros);
     if (!r.ok) throw new Error('não encontrado');
     const d = await r.json();
     const razao = document.getElementById('c-razao');
@@ -8549,7 +8582,7 @@ async function preencherEnderecosCnpjNfse() {
       let feito = await completarEnderecoCliente(cl, await enderecoDaNotaDoCliente(cl.id).catch(() => null));
       // 2) Senão, base pública do CNPJ (Receita Federal, pela BrasilAPI).
       if (!feito) {
-        const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${nfDig(cl.cnpj)}`);
+        const r = await fetchCnpj(nfDig(cl.cnpj));
         if (r.ok) {
           const d = await r.json();
           feito = await completarEnderecoCliente(cl, { logradouro: [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), numero_endereco: d.numero, complemento: d.complemento, bairro: d.bairro, cep: d.cep, municipio: d.municipio, uf: d.uf });
@@ -8935,7 +8968,7 @@ async function buscarCnpjTomadorNfse() {
   if (cnpj.length !== 14) { st.textContent = 'O CNPJ tem 14 números.'; st.style.color = 'var(--danger)'; return; }
   st.textContent = 'Buscando na Receita...'; st.style.color = '#9CA3AF';
   try {
-    const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`);
+    const r = await fetchCnpj(cnpj);
     if (!r.ok) throw new Error();
     const d = await r.json();
     const por = { 'nft-nome': d.razao_social, 'nft-cep': d.cep, 'nft-municipio': d.municipio, 'nft-uf': d.uf, 'nft-logradouro': [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), 'nft-numero': d.numero, 'nft-complemento': d.complemento, 'nft-bairro': d.bairro, 'nft-cmun': d.codigo_municipio_ibge };
@@ -9822,7 +9855,7 @@ async function parametrizarCnpjNfse() {
   box.innerHTML = '<div style="font-size:12.5px;color:#6B7280;padding:6px 0">Buscando os CNAEs do CNPJ...</div>';
   let cnaes = [], fonte = 'CNPJ (Receita Federal)';
   try {
-    const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${nfDig(cl.cnpj)}`);
+    const r = await fetchCnpj(nfDig(cl.cnpj));
     if (r.ok) {
       const d = await r.json();
       if (d.cnae_fiscal) cnaes.push({ codigo: String(d.cnae_fiscal).padStart(7, '0'), descricao: d.cnae_fiscal_descricao || '', principal: true });

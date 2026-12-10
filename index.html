@@ -3227,6 +3227,27 @@ function abrirTesteFilaGuias() {
 // "Enviado" fica guardado neste computador (localStorage nf_whats_ANO_MES).
 const MSG_WHATS_NF_PADRAO = 'Olá! Segue em anexo a nota fiscal nº {numero} da sua comissão, já emitida, junto com a declaração do Simples Nacional da empresa {empresa}.\n\nQualquer dúvida, estamos à disposição.\n\nAtenciosamente,\nEquipe Estratégia Contábil';
 const chaveEnviadasNf = () => `nf_whats_${anoSel}_${mesSel}`;
+// "Entregue" é POR NOTA (10/12/2026): o Carlos Antônio recebeu a NF 9 e depois emitiu a NF 10 para outro tomador;
+// marcar o cliente inteiro escondia a NF 10. A lista por nota fica em nf_whats_notas_ANO_MES (ids de nfse_emissoes).
+// A lista antiga por cliente (nf_whats_ANO_MES) continua existindo: = clientes com TODAS as notas do mês entregues.
+const chaveNotasEnviadasNf = () => `nf_whats_notas_${anoSel}_${mesSel}`;
+const ehNotaEmitidaNf = e => e && (e.situacao === 'emitida' || e.situacao === 'fora');
+function notasEntreguesNf() { try { return new Set(JSON.parse(localStorage.getItem(chaveNotasEnviadasNf()) || '[]')); } catch (x) { return new Set(); } }
+// Primeira vez no mês com a regra nova: o que já estava marcado por cliente vira "todas as notas dele entregues".
+function migrarEntreguesNf(emissoes) {
+  if (localStorage.getItem(chaveNotasEnviadasNf()) !== null) return;
+  let cls = []; try { cls = JSON.parse(localStorage.getItem(chaveEnviadasNf()) || '[]'); } catch (x) { cls = []; }
+  localStorage.setItem(chaveNotasEnviadasNf(), JSON.stringify((emissoes || []).filter(e => ehNotaEmitidaNf(e) && cls.includes(e.cliente_id)).map(e => e.id)));
+}
+function clientesEntreguesNf(emissoes, set = notasEntreguesNf()) {
+  const por = {};
+  (emissoes || []).filter(ehNotaEmitidaNf).forEach(e => (por[e.cliente_id] = por[e.cliente_id] || []).push(e.id));
+  return new Set(Object.keys(por).filter(c => por[c].every(id => set.has(id))));
+}
+function gravarEntreguesNf(set, emissoes) {
+  localStorage.setItem(chaveNotasEnviadasNf(), JSON.stringify([...set]));
+  localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...clientesEntreguesNf(emissoes, set)]));
+}
 const msgWhatsNf = () => localStorage.getItem('msg_whats_nf') || MSG_WHATS_NF_PADRAO;
 const empresaCurtaNf = cl => (cl.razao_social || '').replace(/^[0-9.\-\/ ]+/, '').trim();
 
@@ -3237,11 +3258,17 @@ async function carregarNotasParaEnvio() {
     api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&situacao=in.(emitida,fora)&select=id,cliente_id,numero_nfse,emitida_em,situacao&order=emitida_em`)
   ]);
   const lista = Array.isArray(emitidas) ? emitidas : [];
+  migrarEntreguesNf(lista);
+  const entregues = notasEntreguesNf(), usarPor = {};
+  for (const e of lista) (usarPor[e.cliente_id] = usarPor[e.cliente_id] || []).push(e);
+  for (const c of Object.keys(usarPor)) { const falta = usarPor[c].filter(e => !entregues.has(e.id)); if (falta.length) usarPor[c] = falta; }
+  const usarIds = new Set(Object.values(usarPor).flat().map(e => e.id));
   const ids = [...new Set(lista.map(e => e.cliente_id))];
   const docs = ids.length ? await api(`documentos?tipo=eq.nf&cliente_id=in.(${ids.join(',')})&select=cliente_id,nome_arquivo,storage_path,mes,ano&order=nome_arquivo`) : [];
   const docsPor = {}, notasPor = {};
   for (const e of lista) {
     docsPor[e.cliente_id] = docsPor[e.cliente_id] || [];
+    if (!usarIds.has(e.id)) continue; // nota já entregue: não vai de novo junto com a nova
     if (e.situacao === 'fora') {
       // Emitida pelo Portal: o sistema não sabe o nome do arquivo; vai o que ela subiu na pasta de notas deste mês.
       notasPor[e.cliente_id] = notasPor[e.cliente_id] || [];
@@ -3259,7 +3286,7 @@ async function carregarNotasParaEnvio() {
     }
   }
   const cls = (Array.isArray(clientes) ? clientes : []).filter(cl => notasPor[cl.id]).sort((a, b) => (a.razao_social || '').localeCompare(b.razao_social || ''));
-  return { clientes: cls, docsPor, notasPor };
+  return { clientes: cls, docsPor, notasPor, emissoes: lista, usarPor: Object.fromEntries(Object.entries(usarPor).map(([c, l]) => [c, l.map(e => e.id)])) };
 }
 
 // Um .zip com uma pasta por empresa (PDF da nota + declaração do Simples).
@@ -3328,9 +3355,7 @@ async function abrirFilaNotasWhats() {
   document.getElementById('ov-fila-nf').classList.add('show');
   document.getElementById('fila-nf').innerHTML = '<div style="padding:20px;color:#9CA3AF">Carregando...</div>';
   const dados = await carregarNotasParaEnvio();
-  let enviadas = [];
-  try { enviadas = JSON.parse(localStorage.getItem(chaveEnviadasNf()) || '[]'); } catch (x) { enviadas = []; }
-  window._filaNf = { ...dados, enviados: new Set(enviadas) };
+  window._filaNf = { ...dados, enviados: clientesEntreguesNf(dados.emissoes) };
   renderFilaNotasWhats();
 }
 function fecharFilaNotasWhats() {
@@ -3349,9 +3374,10 @@ function mensagemWhatsNf(cl) {
     .replace(/\{competencia\}/g, `${meses[mesSel]}/${anoSel}`);
 }
 function marcarEnviadaNf(clienteId, sim) {
-  const f = window._filaNf;
-  if (sim) f.enviados.add(clienteId); else f.enviados.delete(clienteId);
-  localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...f.enviados]));
+  const f = window._filaNf, set = notasEntreguesNf();
+  for (const id of (f.usarPor || {})[clienteId] || []) { if (sim) set.add(id); else set.delete(id); }
+  gravarEntreguesNf(set, f.emissoes);
+  f.enviados = clientesEntreguesNf(f.emissoes, set);
 }
 
 // Lista da janela conforme o filtro (todas / falta enviar / enviadas) e a busca por nome.
@@ -9033,6 +9059,11 @@ const FLUXO_ETAPAS = [
 const chavePularFluxo = () => `fluxo_sem_nota_${anoSel}_${mesSel}`;
 function pularFluxo() { try { return new Set(JSON.parse(localStorage.getItem(chavePularFluxo()) || '[]')); } catch (x) { return new Set(); } }
 function entreguesFluxo() { try { return new Set(JSON.parse(localStorage.getItem(chaveEnviadasNf()) || '[]')); } catch (x) { return new Set(); } }
+const notasEmitidasFluxo = id => (window._nfse.emissoes || []).filter(e => e.cliente_id === id && ehNotaEmitidaNf(e));
+function clienteEntregueFluxo(id) {
+  const ns = notasEmitidasFluxo(id), s = notasEntreguesNf();
+  return ns.length ? ns.every(n => s.has(n.id)) : entreguesFluxo().has(id);
+}
 function telaFluxoAberta() { return !!document.getElementById('fluxo-notas'); }
 
 async function pagFluxoNotas() {
@@ -9069,6 +9100,7 @@ async function pagFluxoNotas() {
     lista: todos.filter(cl => perfilPor[cl.id] || lista.includes(cl)), todosClientes: todos, envios, emissoes, obrigIds: idsObrig };
   await prepararNotasNfse();
   await sincronizarEmitidasForaNfse();
+  migrarEntreguesNf(window._nfse.emissoes);
 
   c.innerHTML = `
     <div id="fluxo-notas">
@@ -9122,7 +9154,7 @@ function etapaFluxo(cl) {
   const abertos = envs.filter(env => !envioFeitoFluxo(env));
   if (abertos.some(confPrintPendente)) return 'conferir';
   if (abertos.length) return 'emitir';
-  return entreguesFluxo().has(cl.id) ? 'concluido' : 'entregar';
+  return clienteEntregueFluxo(cl.id) ? 'concluido' : 'entregar';
 }
 // O que trava ou merece atenção neste cliente, com o botão que resolve.
 function problemasFluxo(cl, etapa) {
@@ -9220,13 +9252,14 @@ function renderListaFluxo() {
         + fluxoBtnFora(cl)
         + (n1 && n1.situacao === 'conferida' ? btn('<i class="ti ti-arrow-back-up"></i>', `fluxoDesconferir('${n1.id}')`, '', 'Desfazer a conferência (volta para Conferir)') : '');
     } else if (id === 'entregar') {
-      det = notas.map(n => n.numero_nfse ? `NF ${escaparTexto(String(n.numero_nfse).replace(/^0+/, ''))}` : 'nota emitida').join(', ') + (notas.some(n => n.situacao === 'fora') ? ' · <span style="color:#6B7280">fora do sistema</span>' : '');
+      const ent = notasEntreguesNf();
+      det = notas.map(n => (n.numero_nfse ? `NF ${escaparTexto(String(n.numero_nfse).replace(/^0+/, ''))}` : 'nota emitida') + (ent.has(n.id) ? ' <span style="color:#059669">(já entregue)</span>' : ' <span style="color:#B45309;font-weight:600">(falta entregar)</span>')).join(', ') + (notas.some(n => n.situacao === 'fora') ? ' · <span style="color:#6B7280">fora do sistema</span>' : '');
       acoes = btn('<i class="ti ti-check"></i> Já entreguei', `fluxoEntregue('${cl.id}', true)`, '', 'Marque se mandou por e-mail ou outro caminho')
         + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
     } else {
       const sem = !envs.length;
       det = sem ? '<span style="color:#6B7280">sem nota neste mês</span>' : notas.map(n => n.numero_nfse ? `NF ${escaparTexto(String(n.numero_nfse).replace(/^0+/, ''))}` : 'nota').join(', ') + ' · entregue';
-      acoes = sem ? btn('<i class="ti ti-arrow-back-up"></i> Voltar', `fluxoSemNota('${cl.id}', false)`) : btn('<i class="ti ti-arrow-back-up"></i>', `fluxoEntregue('${cl.id}', false)`, '', 'Desmarcar entregue') + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
+      acoes = sem ? btn('<i class="ti ti-arrow-back-up"></i> Voltar', `fluxoSemNota('${cl.id}', false)`) : btn('<i class="ti ti-arrow-back-up"></i>', `fluxoEntregue('${cl.id}', false)`, '', notas.length > 1 ? 'Desmarcar a última nota entregue (volta para Entregar)' : 'Desmarcar entregue') + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
     }
     return `<tr>
       <td style="min-width:220px"><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>
@@ -9264,10 +9297,16 @@ function fluxoSemNota(clienteId, sim) {
   localStorage.setItem(chavePularFluxo(), JSON.stringify([...s]));
   renderFluxoNotas();
 }
+// Já entreguei = todas as notas do mês do cliente. Desmarcar = só a ÚLTIMA nota entregue (a mais recente).
 function fluxoEntregue(clienteId, sim) {
-  const s = entreguesFluxo();
-  if (sim) s.add(clienteId); else s.delete(clienteId);
-  localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...s]));
+  const ns = notasEmitidasFluxo(clienteId), set = notasEntreguesNf();
+  if (sim) ns.forEach(n => set.add(n.id));
+  else {
+    const ult = ns.filter(n => set.has(n.id)).sort((a, b) => String(b.emitida_em || b.created_at || '').localeCompare(String(a.emitida_em || a.created_at || '')))[0];
+    if (ult) set.delete(ult.id);
+  }
+  if (!ns.length) { const s = entreguesFluxo(); if (sim) s.add(clienteId); else s.delete(clienteId); localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...s])); }
+  else gravarEntreguesNf(set, window._nfse.emissoes);
   renderFluxoNotas();
 }
 async function fluxoDesconferir(notaId) {

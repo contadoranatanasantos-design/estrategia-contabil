@@ -146,11 +146,11 @@
       <div class="nav-grupo" data-grupo="principal">
       <div class="nav-item active" onclick="ir('dashboard',this)"><i class="ti ti-layout-dashboard"></i> Dashboard</div>
       <div class="nav-item" onclick="ir('clientes',this)"><i class="ti ti-users"></i> Carteira de Clientes</div>
-      <div class="nav-item" onclick="ir('solicitacoes',this)"><i class="ti ti-message-2-check"></i> Solicitações</div>
       </div>
       <div class="nav-section" data-grupo="rotina" onclick="alternarGrupoMenu('rotina')">Rotina do mês <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="rotina">
       <div class="nav-item" onclick="ir('demandas',this)"><i class="ti ti-checkbox"></i> Gestão de Tarefas</div>
+      <div class="nav-item" onclick="ir('solicitacoes',this)"><i class="ti ti-message-2-check"></i> Solicitações</div>
       <div class="nav-item" onclick="ir('lotes',this)"><i class="ti ti-cloud-upload"></i> Upload e Download</div>
       <div class="nav-item" onclick="ir('processos',this)"><i class="ti ti-list-check"></i> Processos</div>
       </div>
@@ -9024,7 +9024,10 @@ async function pagFluxoNotas() {
   const enviosPor = {};
   envios.forEach(e => (enviosPor[e.cliente_id] = enviosPor[e.cliente_id] || []).push(e));
   const perfilPor = Object.fromEntries(perfis.map(p => [p.cliente_id, p]));
-  const lista = todos.filter(cl => linkPor[cl.id] || enviosPor[cl.id] || (naTarefa.has(cl.id) && (cl.status || 'Ativo') === 'Ativo'));
+  // Quem emite sozinho (busca no Portal Nacional) sai das 5 etapas, a menos que tenha mandado print neste mês.
+  await carregarBuscaPortal();
+  const sozinhos = buscaAtivosPortal();
+  const lista = todos.filter(cl => enviosPor[cl.id] || (!sozinhos.has(cl.id) && (linkPor[cl.id] || (naTarefa.has(cl.id) && (cl.status || 'Ativo') === 'Ativo'))));
   window._prints = { lista, linkPor, enviosPor, sel: new Set(), visiveis: [], conferidosAgora: new Set(), nfseOk: true };
   window._nfse = { modelos, tomadores, perfilPor, certPor: Object.fromEntries((Array.isArray(certs) ? certs : []).map(x => [x.cliente_id, x])),
     lista: todos.filter(cl => perfilPor[cl.id] || lista.includes(cl)), todosClientes: todos, envios, emissoes, obrigIds: idsObrig };
@@ -9049,10 +9052,12 @@ async function pagFluxoNotas() {
       <div class="card-header" style="gap:10px;flex-wrap:wrap" id="fluxo-cabeca"></div>
       <div id="fluxo-lista"></div>
     </div>
+    <div id="busca-portal"></div>
     </div>
     <div class="overlay" id="prints-fila-modal" onclick="if(event.target===this)fecharFilaPrints()"><div class="modal" style="width:620px" id="prints-fila"></div></div>
     <div class="overlay" id="ov-nfse" onclick="if(event.target===this)fecharModal('ov-nfse')"><div class="modal" style="width:640px;max-height:90vh;overflow:auto"><div id="nfse-modal"></div></div></div>`;
   renderFluxoNotas();
+  renderBuscaPortal();
 }
 
 // Depois de mexer em perfil/nota pelas janelas antigas: cria as prévias que faltam e redesenha.
@@ -9383,6 +9388,225 @@ function abrirConfigFluxo() {
       <button class="btn" onclick="document.getElementById('ov-config-fluxo').classList.remove('show');abaNfse='emitir';ir('nfse')"><i class="ti ti-file-invoice"></i> Notas Fiscais</button></div>
     <div class="modal-footer" style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn" onclick="document.getElementById('ov-config-fluxo').classList.remove('show')">Fechar</button></div>`;
   document.getElementById('ov-config-fluxo').classList.add('show');
+}
+
+// ===================== NOTAS DE QUEM EMITE SOZINHO: busca no Portal Nacional (10/12/2026) =====================
+// Para clientes como a Luane e a MS Tech, que emitem a própria nota: a ponte (api/nfse.js, ação baixar_notas)
+// consulta a Receita com o A1 do cliente (API oficial de distribuição do ADN, GET /DFe/{NSU}) e guarda cada
+// nota em nfse_baixadas. Aqui: quem entra na busca, o resumo do mês, o relatório e o "guardar na pasta + tarefa".
+// Só consulta: nada é emitido. O faturamento conta as notas EMITIDAS pelo cliente que não foram canceladas,
+// pela DATA DE EMISSÃO (dhEmi), como ela apura o Simples (decisão dela em 10/12/2026), no horário de Maceió.
+const pdComp = (m, a) => `${a}-${String(m + 1).padStart(2, '0')}-01`;
+async function carregarBuscaPortal() {
+  const B = window._busca = { ok: false, cfgs: [], notas: [] };
+  const fimMes = mesSel === 11 ? pdComp(0, anoSel + 1) : pdComp(mesSel + 1, anoSel);
+  const [cfgs, notas] = await Promise.all([
+    api('nfse_busca_clientes?select=*'),
+    api(`nfse_baixadas?emitida_em=gte.${encodeURIComponent(pdComp(mesSel, anoSel) + 'T00:00:00-03:00')}&emitida_em=lt.${encodeURIComponent(fimMes + 'T00:00:00-03:00')}&select=id,cliente_id,chave_acesso,papel,numero_nfse,emitida_em,competencia,valor,valor_liquido,iss_retido,contraparte_doc,contraparte_nome,municipio_emissor,situacao,na_pasta&order=emitida_em`)
+  ]);
+  if (!Array.isArray(cfgs) || !Array.isArray(notas)) return B; // SQL adicionar_busca_nfse_portal.sql ainda não rodado
+  Object.assign(B, { ok: true, cfgs: cfgs.filter(c => c.ativo !== false), notas });
+  return B;
+}
+const buscaAtivosPortal = () => new Set(((window._busca || {}).cfgs || []).map(c => c.cliente_id));
+function resumoPortal(clienteId) {
+  const ns = window._busca.notas.filter(n => n.cliente_id === clienteId);
+  const emit = ns.filter(n => n.papel === 'emitida'), validas = emit.filter(n => n.situacao === 'normal');
+  return { ns, emit, validas, canceladas: emit.filter(n => n.situacao !== 'normal'), tomadas: ns.filter(n => n.papel === 'tomada'),
+    total: validas.reduce((s, n) => s + Number(n.valor || 0), 0), faltaPasta: validas.filter(n => !n.na_pasta) };
+}
+
+function renderBuscaPortal() {
+  const box = document.getElementById('busca-portal');
+  if (!box) return;
+  const B = window._busca || {};
+  if (!B.ok) {
+    box.innerHTML = `<div class="card" style="margin-top:16px"><div class="card-body" style="font-size:13px;color:#6B7280"><i class="ti ti-cloud-download"></i> <strong>Notas de quem emite sozinho</strong>: para ligar a busca no Portal Nacional, rode no Supabase o arquivo <code>adicionar_busca_nfse_portal.sql</code>.</div></div>`;
+    return;
+  }
+  const cl = id => (window._nfse.todosClientes || []).find(c => c.id === id) || {};
+  const lista = B.cfgs.map(c => ({ c, cl: cl(c.cliente_id), r: resumoPortal(c.cliente_id) })).sort((a, b) => (a.cl.razao_social || '').localeCompare(b.cl.razao_social || ''));
+  const quando = d => d ? new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'nunca';
+  const btn = (txt, onclick, classe = '', titulo = '') => `<button class="btn btn-sm ${classe}" onclick="${onclick}" ${titulo ? `title="${titulo}"` : ''}>${txt}</button>`;
+  box.innerHTML = `<div class="card" style="margin-top:16px">
+    <div class="card-header" style="gap:10px;flex-wrap:wrap">
+      <div style="flex:1 1 300px"><div class="card-title" style="color:#0F766E"><i class="ti ti-cloud-download"></i> Notas de quem emite sozinho <span style="color:#9CA3AF;font-weight:400">(${lista.length})</span></div>
+        <div style="font-size:12.5px;color:#6B7280;margin-top:2px">O sistema busca na Receita, com o A1 do cliente, todas as notas do Portal Nacional (com o XML). Faturamento = notas que o cliente <strong>emitiu</strong> e que não foram canceladas, pela <strong>data de emissão</strong> em ${meses[mesSel]}. Confira antes de usar no PGDAS.</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${lista.length ? btn(`<i class="ti ti-cloud-download"></i> Buscar notas de todos (${lista.length})`, 'buscarPortalTodos()', 'btn-success') : ''}
+        ${btn('<i class="ti ti-plus"></i> Adicionar cliente', 'abrirAddBuscaPortal()')}
+      </div>
+    </div>
+    ${lista.length ? `<table class="table"><thead><tr><th>Cliente</th><th>Última busca</th><th style="text-align:right">Emitidas</th><th style="text-align:right">Faturamento</th><th></th></tr></thead><tbody>
+      ${lista.map(({ c, cl, r }) => {
+        const cert = nfseCert(c.cliente_id);
+        return `<tr>
+        <td style="min-width:220px"><div style="font-weight:500">${escaparTexto(cl.razao_social || '?')}</div>
+          ${cert !== 'ok' ? `<div style="font-size:11.5px;color:#B45309"><i class="ti ti-alert-triangle"></i> ${NFSE_CERT_ROT[cert][1]}: a busca precisa do A1</div>` : ''}
+          ${c.ultimo_erro ? `<div style="font-size:11.5px;color:var(--danger)"><i class="ti ti-alert-triangle"></i> ${escaparTexto(String(c.ultimo_erro).slice(0, 220))}</div>` : ''}</td>
+        <td style="font-size:12.5px;color:#4B5563">${quando(c.ultima_busca_em)}</td>
+        <td style="text-align:right;font-size:12.5px">${r.validas.length}${r.canceladas.length ? ` <span style="color:var(--danger)">(+${r.canceladas.length} cancelada${r.canceladas.length > 1 ? 's' : ''})</span>` : ''}${r.tomadas.length ? `<div style="color:#6B7280">${r.tomadas.length} recebida(s)</div>` : ''}</td>
+        <td style="text-align:right;font-weight:600;white-space:nowrap">R$ ${valorNF(r.total)}</td>
+        <td style="text-align:right;white-space:nowrap"><div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
+          ${btn('<i class="ti ti-cloud-download"></i> Buscar', `buscarPortalCliente('${c.cliente_id}')`, '', 'Busca na Receita as notas novas deste cliente')}
+          ${btn('<i class="ti ti-report"></i> Relatório', `relatorioPortal('${c.cliente_id}')`, '', 'Todas as notas do mês, com as canceladas e as recebidas')}
+          ${r.faltaPasta.length ? btn(`<i class="ti ti-folder-down"></i> Guardar ${r.faltaPasta.length} na pasta`, `guardarPortalCliente('${c.cliente_id}')`, 'btn-success', 'PDF e XML na pasta de notas do mês e número/valor na tarefa EMISSÃO DE NOTA FISCAL') : (r.validas.length ? '<span class="badge badge-success" style="align-self:center">na pasta ✓</span>' : '')}
+          ${btn('<i class="ti ti-x"></i>', `removerBuscaPortal('${c.cliente_id}')`, '', 'Tirar este cliente da busca (as notas já baixadas continuam guardadas)')}
+        </div></td></tr>`; }).join('')}
+    </tbody></table>` : '<div class="empty-state" style="padding:18px"><i class="ti ti-user-plus"></i>Nenhum cliente na busca ainda. Clique em Adicionar cliente (precisa ter certificado A1 guardado).</div>'}
+  </div>`;
+}
+
+async function abrirAddBuscaPortal() {
+  const ja = buscaAtivosPortal();
+  const opcoes = (window._nfse.todosClientes || []).filter(c => !ja.has(c.id) && (c.status || 'Ativo') === 'Ativo')
+    .map(c => ({ c, cert: nfseCert(c.id) })).sort((a, b) => (a.cert === 'ok' ? 0 : 1) - (b.cert === 'ok' ? 0 : 1) || (a.c.razao_social || '').localeCompare(b.c.razao_social || ''));
+  document.getElementById('nfse-modal').innerHTML = `
+    <div class="modal-title"><i class="ti ti-cloud-download"></i> Adicionar cliente à busca no Portal Nacional</div>
+    <div class="modal-sub">Para quem emite a própria nota. Ele sai da lista de emissão (as 5 etapas) e passa a ter as notas buscadas na Receita.</div>
+    <div class="field"><label>Cliente</label><select id="bp-cliente" style="width:100%">
+      ${opcoes.map(({ c, cert }) => `<option value="${c.id}" ${cert !== 'ok' ? 'disabled' : ''}>${escaparTexto(c.razao_social)}${cert !== 'ok' ? ' — ' + NFSE_CERT_ROT[cert][1] : ''}</option>`).join('')}
+    </select></div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" onclick="fecharModal('ov-nfse')">Cancelar</button>
+      <button class="btn btn-navy" onclick="salvarAddBuscaPortal()"><i class="ti ti-plus"></i> Adicionar</button>
+    </div>`;
+  document.getElementById('ov-nfse').classList.add('show');
+}
+async function salvarAddBuscaPortal() {
+  const id = document.getElementById('bp-cliente').value;
+  if (!id) return;
+  const ja = await api(`nfse_busca_clientes?cliente_id=eq.${id}&select=cliente_id`);
+  const res = Array.isArray(ja) && ja.length ? await api(`nfse_busca_clientes?cliente_id=eq.${id}`, 'PATCH', { ativo: true }) : await api('nfse_busca_clientes', 'POST', { cliente_id: id });
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui adicionar o cliente.', 'error'); return; }
+  fecharModal('ov-nfse');
+  toast('Cliente adicionado. Clique em Buscar para trazer as notas.', 'success');
+  pagFluxoNotas();
+}
+async function removerBuscaPortal(id) {
+  const cl = (window._nfse.todosClientes || []).find(c => c.id === id) || {};
+  if (!confirm(`Tirar ${cl.razao_social || 'este cliente'} da busca no Portal Nacional?\n\nAs notas já baixadas continuam guardadas. Ele volta para a lista de emissão (as 5 etapas), se estiver na tarefa.`)) return;
+  await api(`nfse_busca_clientes?cliente_id=eq.${id}`, 'PATCH', { ativo: false });
+  pagFluxoNotas();
+}
+
+// Chama a ponte até a Receita dizer que acabou (cada chamada anda no máximo ~40 segundos).
+async function buscarPortalUm(id) {
+  let novas = 0;
+  for (let i = 0; i < 15; i++) {
+    const r = await chamarPonteNfse({ acao: 'baixar_notas', cliente_id: id });
+    if (!r.ok) return { ok: false, novas, mensagem: r.mensagem };
+    novas += r.novas || 0;
+    if (r.aguardar) return { ok: true, novas, aviso: r.mensagem };
+    if (r.terminou) return { ok: true, novas };
+  }
+  return { ok: true, novas, aviso: 'ainda tem notas: clique em Buscar de novo para continuar' };
+}
+async function buscarPortalCliente(id) {
+  const cl = (window._nfse.todosClientes || []).find(c => c.id === id) || {};
+  toast(`Buscando as notas de ${cl.razao_social || 'cliente'} na Receita...`);
+  const r = await buscarPortalUm(id);
+  await carregarBuscaPortal(); renderBuscaPortal();
+  if (!r.ok) toast(`${cl.razao_social || ''}: ${r.mensagem}`, 'error');
+  else toast(`${r.novas} nota(s)/evento(s) baixado(s).${r.aviso ? ' ' + r.aviso : ''}`, r.aviso ? '' : 'success');
+}
+async function buscarPortalTodos() {
+  const ids = window._busca.cfgs.map(c => c.cliente_id).filter(id => nfseCert(id) === 'ok');
+  const problemas = [];
+  for (const [i, id] of ids.entries()) {
+    const cl = (window._nfse.todosClientes || []).find(c => c.id === id) || {};
+    toast(`Buscando ${i + 1} de ${ids.length}: ${cl.razao_social || ''}...`);
+    const r = await buscarPortalUm(id);
+    if (!r.ok) problemas.push(`${cl.razao_social || '?'}: ${r.mensagem}`);
+    else if (r.aviso) problemas.push(`${cl.razao_social || '?'}: ${r.aviso}`);
+  }
+  await carregarBuscaPortal(); renderBuscaPortal();
+  alert(`Busca terminada: ${ids.length} cliente(s).${problemas.length ? '\n\nCom atenção:\n' + problemas.join('\n') : ''}`);
+}
+
+// PDF (gerado pelo próprio sistema a partir do XML, como na emissão) + XML na pasta do mês da EMISSÃO,
+// e número/valor na tarefa EMISSÃO DE NOTA FISCAL. Só notas emitidas pelo cliente e não canceladas. Não repete.
+async function guardarPortalCliente(id) {
+  const r = resumoPortal(id), avisos = [];
+  const tarefas = await api('obrigacoes?precisa_nf=eq.true&select=id,prazo_final&order=prazo');
+  const tarefa = (Array.isArray(tarefas) ? tarefas : []).find(t => t.prazo_final) || (tarefas || [])[0];
+  for (const [i, n] of r.faltaPasta.entries()) {
+    toast(`Guardando ${i + 1} de ${r.faltaPasta.length}...`);
+    try {
+      const d = n.emitida_em ? new Date(n.emitida_em) : new Date(n.competencia + 'T12:00:00'), mes = d.getMonth(), ano = d.getFullYear();
+      const e = { cliente_id: id, numero_nfse: n.numero_nfse };
+      const linha = await api(`nfse_baixadas?id=eq.${n.id}&select=xml_nfse`);
+      const xml = Array.isArray(linha) && linha[0] && linha[0].xml_nfse;
+      if (!xml) throw new Error('XML não guardado');
+      const subir = async (nome, blob, tipo) => {
+        if (await documentoJaExiste(id, 'nf', null, nome, mes, ano)) return;
+        const caminho = `${id}/${ano}-${String(mes + 1).padStart(2, '0')}/${Date.now()}-${sanitizarNomeArquivo(nome)}`;
+        const up = await storageFetch(`/object/documentos/${caminho}`, { method: 'POST', headers: { 'Content-Type': tipo }, body: blob });
+        if (!up.ok) throw new Error('upload');
+        await api('documentos', 'POST', { cliente_id: id, mes, ano, nome_arquivo: nome, tipo: 'nf', storage_path: caminho });
+      };
+      const b64 = await gerarDanfsePdf(xml), bin = atob(b64), bytes = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+      await subir(nomePdfNfse(e), new Blob([bytes], { type: 'application/pdf' }), 'application/pdf');
+      await subir(nomeXmlNfse(e), new Blob([xml], { type: 'text/xml' }), 'text/xml');
+      if (tarefa) {
+        const numero = numeroNotaNfse(e);
+        const ja = await api(`demanda_notas?cliente_id=eq.${id}&obrigacao_id=eq.${tarefa.id}&mes=eq.${mes}&ano=eq.${ano}&numero_nf=eq.${encodeURIComponent(numero)}&select=id&limit=1`);
+        if (!(Array.isArray(ja) && ja.length)) await api('demanda_notas', 'POST', { cliente_id: id, obrigacao_id: tarefa.id, mes, ano, numero_nf: numero, valor_nf: n.valor });
+      }
+      await api(`nfse_baixadas?id=eq.${n.id}`, 'PATCH', { na_pasta: true });
+    } catch (x) { avisos.push(`NF ${n.numero_nfse || '?'}: ${x.message}`); }
+  }
+  // Nota cancelada que já tinha ido para a tarefa: avisa (não apaga sozinho).
+  const canceladasLancadas = r.canceladas.filter(n => n.na_pasta);
+  if (canceladasLancadas.length) avisos.push(`atenção: ${canceladasLancadas.map(n => 'NF ' + n.numero_nfse).join(', ')} foi cancelada depois de ir para a pasta/tarefa. Tire o valor da tarefa à mão.`);
+  await carregarBuscaPortal(); renderBuscaPortal();
+  if (avisos.length) alert('Guardado, com atenção:\n' + avisos.join('\n'));
+  else toast('PDF e XML na pasta e valores na tarefa!', 'success');
+}
+
+// Relatório do mês de UM cliente: todas as notas (emitidas, canceladas e recebidas).
+function relatorioPortal(id) {
+  const cl = (window._nfse.todosClientes || []).find(c => c.id === id) || {}, r = resumoPortal(id);
+  const data = d => d ? new Date(d).toLocaleDateString('pt-BR') : '';
+  const sit = n => n.situacao === 'normal' ? 'normal' : n.situacao === 'cancelada' ? 'CANCELADA' : 'SUBSTITUÍDA';
+  window._relPortal = { cl, linhas: [['Tipo', 'Nº', 'Emissão', 'Competência', 'Tomador / Prestador', 'CNPJ/CPF', 'ISS retido', 'Situação', 'Valor']].concat(
+    [...r.emit, ...r.tomadas].map(n => [n.papel === 'emitida' ? 'Emitida' : 'Recebida', n.numero_nfse || '', data(n.emitida_em), data(n.competencia + 'T12:00:00'),
+      n.contraparte_nome || '', nfCnpj(n.contraparte_doc || ''), n.iss_retido ? 'sim' : 'não', sit(n), valorNF(n.valor)])), total: r.total };
+  if (!document.getElementById('ov-rel-portal')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-rel-portal" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:min(1100px,96vw);max-height:94vh;overflow-y:auto" id="rel-portal"></div></div>`);
+  document.getElementById('rel-portal').innerHTML = `
+    <div class="modal-title"><i class="ti ti-report"></i> ${escaparTexto(cl.razao_social || '')} — notas de ${meses[mesSel]}/${anoSel}</div>
+    <div class="modal-sub">Do Portal Nacional, pela data de emissão. Faturamento: <strong>R$ ${valorNF(r.total)}</strong> em ${r.validas.length} nota(s) emitida(s)${r.canceladas.length ? `; ${r.canceladas.length} cancelada(s) fora da conta` : ''}.</div>
+    <div style="max-height:55vh;overflow:auto"><table class="table"><thead><tr>${window._relPortal.linhas[0].map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>
+      ${window._relPortal.linhas.slice(1).map(l => `<tr style="${/CANCEL|SUBST/.test(l[7]) ? 'color:#B91C1C;text-decoration:line-through' : l[0] === 'Recebida' ? 'color:#6B7280' : ''}">${l.map((c, i) => `<td style="${i === 8 ? 'text-align:right;white-space:nowrap' : 'font-size:12.5px'}">${escaparTexto(c)}</td>`).join('')}</tr>`).join('') || '<tr><td colspan="9" style="text-align:center;color:#9CA3AF">Nenhuma nota emitida neste mês. Já clicou em Buscar?</td></tr>'}
+    </tbody></table></div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" onclick="baixarRelPortal()"><i class="ti ti-file-spreadsheet"></i> Baixar para Excel</button>
+      <button class="btn" onclick="imprimirRelPortal()"><i class="ti ti-printer"></i> Imprimir / PDF</button>
+      <button class="btn btn-navy" onclick="fecharModal('ov-rel-portal')">Fechar</button>
+    </div>`;
+  document.getElementById('ov-rel-portal').classList.add('show');
+}
+function baixarRelPortal() {
+  const R = window._relPortal;
+  const csv = '\uFEFF' + R.linhas.map(l => l.map(c => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `Notas-${sanitizarNomeArquivo(R.cl.razao_social || 'cliente')}-${String(mesSel + 1).padStart(2, '0')}-${anoSel}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+function imprimirRelPortal() {
+  const R = window._relPortal, w = window.open('', '_blank');
+  if (!w) { toast('O navegador bloqueou a janela. Libere pop-ups para este site.', 'error'); return; }
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Notas do mês</title><style>body{font-family:Arial,sans-serif;font-size:11px;margin:24px}h1{font-size:16px;margin:0 0 4px}table{border-collapse:collapse;width:100%;margin-top:10px}th,td{border:1px solid #ccc;padding:4px 6px;text-align:left}th{background:#12263F;color:#fff}td:last-child,th:last-child{text-align:right}.c{color:#B91C1C;text-decoration:line-through}.t{font-weight:bold;background:#f3f4f6}</style></head><body>
+    <h1>Estratégia Contábil — Notas fiscais de serviço (Portal Nacional)</h1>
+    <div>${escaparTexto(R.cl.razao_social || '')} · CNPJ ${escaparTexto(nfCnpj(R.cl.cnpj || ''))} · Emitidas em ${meses[mesSel]}/${anoSel}</div>
+    <table><thead><tr>${R.linhas[0].map(c => `<th>${escaparTexto(c)}</th>`).join('')}</tr></thead><tbody>
+    ${R.linhas.slice(1).map(r => `<tr class="${/CANCEL|SUBST/.test(r[7]) ? 'c' : ''}">${r.map(c => `<td>${escaparTexto(c)}</td>`).join('')}</tr>`).join('')}
+    <tr class="t"><td colspan="8">Faturamento (emitidas e não canceladas)</td><td>R$ ${valorNF(R.total)}</td></tr></tbody></table>
+    <script>setTimeout(()=>print(),300)<\/script></body></html>`);
+  w.document.close();
 }
 
 // ---- Relatório de notas emitidas (geral, por tomador, por cliente) ----

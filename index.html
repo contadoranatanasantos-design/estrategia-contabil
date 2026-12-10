@@ -2222,7 +2222,7 @@ async function abrirGerenciarEmpresasObrig(obId, obNome) {
       </label>
       <div id="lista-gerenciar-obrig" style="overflow-y:auto;flex:1;border:1px solid var(--border);border-radius:8px;padding:8px"></div>
       <div class="modal-footer" style="margin-top:12px">
-        <button class="btn" onclick="document.getElementById('ov-gerenciar-obrig').remove()">Cancelar</button>
+        <button class="btn" onclick="window._gerenciarDepois=null;document.getElementById('ov-gerenciar-obrig').remove()">Cancelar</button>
         <button class="btn btn-navy" onclick="salvarGerenciarObrig()"><i class="ti ti-check"></i> Salvar</button>
       </div>
     </div>`;
@@ -2297,7 +2297,10 @@ async function salvarGerenciarObrig() {
   }
   document.getElementById('ov-gerenciar-obrig').remove();
   toast(`Empresas atualizadas! ${paraAdicionar.length} adicionada(s), ${paraRemover.length} removida(s).`, 'success');
-  verDemanda(obId, obNome);
+  // Aberto de outra tela (ex.: Notas do mês): volta para ela em vez de ir para a tarefa.
+  const depois = window._gerenciarDepois;
+  window._gerenciarDepois = null;
+  if (depois) depois(); else verDemanda(obId, obNome);
 }
 
 // EMPRESAS (documentos)
@@ -9039,6 +9042,7 @@ async function pagFluxoNotas() {
     <div class="page-header">
       <div class="page-header-title">Notas do mês — ${meses[mesSel]} ${anoSel}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-navy" onclick="gerenciarEmpresasNotas()" title="Incluir ou tirar empresas da tarefa EMISSÃO DE NOTA FISCAL"><i class="ti ti-building"></i> Gerenciar empresas</button>
         <button class="btn" onclick="abrirRelatorioNotas()"><i class="ti ti-report-analytics"></i> Relatório</button>
         <button class="btn" onclick="abrirConfigFluxo()" title="Mensagens, perfis, tomadores e modelos (coisas que se mexe de vez em quando)"><i class="ti ti-settings"></i> Configurar</button>
         <select onchange="mesSel=parseInt(this.value);pagFluxoNotas()" style="height:36px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
@@ -9058,6 +9062,15 @@ async function pagFluxoNotas() {
     <div class="overlay" id="ov-nfse" onclick="if(event.target===this)fecharModal('ov-nfse')"><div class="modal" style="width:640px;max-height:90vh;overflow:auto"><div id="nfse-modal"></div></div></div>`;
   renderFluxoNotas();
   renderBuscaPortal();
+}
+
+// O mesmo "Gerenciar empresas" da Gestão de Tarefas, para a tarefa EMISSÃO DE NOTA FISCAL. Ao salvar, recarrega esta tela.
+async function gerenciarEmpresasNotas() {
+  const obs = await api('obrigacoes?nome=ilike.*EMISS*NOTA*&select=id,nome&order=nome');
+  if (!Array.isArray(obs) || !obs.length) { toast('Não achei a tarefa EMISSÃO DE NOTA FISCAL.', 'error'); return; }
+  if (obs.length > 1) toast(`Há ${obs.length} tarefas de emissão de nota; abrindo "${obs[0].nome}".`);
+  window._gerenciarDepois = () => pagFluxoNotas();
+  await abrirGerenciarEmpresasObrig(obs[0].id, obs[0].nome);
 }
 
 // Depois de mexer em perfil/nota pelas janelas antigas: cria as prévias que faltam e redesenha.

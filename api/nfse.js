@@ -199,14 +199,15 @@ function lerPfx(buffer, senha) {
 }
 
 // ---------- Chamadas HTTPS com o certificado do cliente (mTLS) ----------
-function chamar(url, { method = 'GET', body = null, chave, accept = 'application/json', timeout = 45000 }) {
+function chamar(url, { method = 'GET', body = null, chave, accept = 'application/json', timeout = 45000, tls12 = false }) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const headers = { Accept: accept };
     if (body) { headers['Content-Type'] = 'application/json'; headers['Content-Length'] = Buffer.byteLength(body); }
     const req = https.request({
       method, hostname: u.hostname, path: u.pathname + u.search, headers,
-      key: chave.keyPem, cert: chave.certPem + chave.cadeiaPem, timeout
+      key: chave.keyPem, cert: chave.certPem + chave.cadeiaPem, timeout,
+      ...(tls12 ? { minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' } : {})
     }, res => {
       const partes = [];
       res.on('data', c => partes.push(c));
@@ -519,12 +520,34 @@ function lerEvento(xml) {
 const SITUACAO_POR_EVENTO = { '101101': 'cancelada', '105102': 'substituida' };
 
 // Pede uma página à Receita. Tenta o caminho /contribuintes/DFe e, se a rota não existir, /DFe.
+// Pede uma página à Receita.
+// Caminho: https://adn.nfse.gov.br/contribuintes/DFe/{NSU}?lote=true&cnpjConsulta={CNPJ}. Desde a versão 1.1 do manual
+// (03/11/2026) o parâmetro cnpjConsulta existe; sem ele o ADN tem respondido REJEICAO. Se a rota não existir, tenta /DFe.
+// Em 10/12/2026 a 1ª busca real deu "read ECONNRESET" (o servidor da Receita derrubou a conexão). Por isso:
+// tenta de novo com pausa e, se continuar caindo, força TLS 1.2 (alguns servidores do governo derrubam o TLS 1.3).
+const CAIU = /ECONNRESET|socket hang up|EPIPE|ECONNREFUSED|ETIMEDOUT|TEMPO_ESGOTADO/i;
+async function chamarComInsistencia(url, chave, estado) {
+  const tentativas = estado.tls12 ? [true, true, true] : [false, true, true];
+  let ultimoErro;
+  for (const [i, tls12] of tentativas.entries()) {
+    if (i) await new Promise(r => setTimeout(r, 1500 * i));
+    try {
+      const r = await chamar(url, { chave, timeout: 25000, tls12 });
+      if (tls12) estado.tls12 = true;
+      return r;
+    } catch (e) {
+      ultimoErro = e;
+      if (!CAIU.test(String(e.code || e.message))) throw e;
+    }
+  }
+  throw new ErroNfse(`O servidor de notas da Receita (adn.nfse.gov.br) derrubou a conexão ${tentativas.length} vezes seguidas (${ultimoErro.code || ultimoErro.message}). Nada foi gravado. Tente de novo mais tarde; se continuar, avise o Claude.`, 502);
+}
 async function pedirPaginaDfe(nsu, chave, estado) {
   const base = AMBIENTES.producao.adn;
   const caminhos = estado.caminho ? [estado.caminho] : ['/contribuintes/DFe', '/DFe'];
   let ultimo;
   for (const c of caminhos) {
-    const r = await chamar(`${base}${c}/${nsu}?lote=true`, { chave, timeout: 30000 });
+    const r = await chamarComInsistencia(`${base}${c}/${nsu}?lote=true&cnpjConsulta=${estado.cnpj}`, chave, estado);
     const j = json(r);
     const erros = errosDa(j);
     ultimo = { r, j, erros };
@@ -551,7 +574,7 @@ async function acaoBaixarNotas(token, { cliente_id }) {
     return { ok: true, novas: 0, eventos: 0, terminou: true, aguardar: true, ultimo_nsu: nsu,
       mensagem: `A Receita pede 1 hora de intervalo depois de uma busca sem notas novas. Pode buscar de novo a partir das ${libera.toLocaleTimeString('pt-BR', { timeZone: 'America/Maceio', hour: '2-digit', minute: '2-digit' })}.` };
   }
-  const estado = {};
+  const estado = { cnpj: cnpjCliente };
   let novas = 0, eventos = 0, paginas = 0, fim = false;
   const registrar = (extra) => sb(token, `nfse_busca_clientes?cliente_id=eq.${cliente_id}`, { method: 'PATCH', body: { ultimo_nsu: nsu, ultima_busca_em: new Date().toISOString(), ...extra } });
 

@@ -693,6 +693,10 @@ async function pagClientes(manter) {
           </div>
           <div style="font-size:12px;color:#9CA3AF;margin-top:-8px;margin-bottom:12px">Use esse campo só se o cliente já tinha pendência de pagamento <strong>antes</strong> de começarmos a usar o Contas a Receber no sistema (antes de Julho/2026). É um valor lançado uma única vez — depois disso, o controle mês a mês do sistema assume sozinho.
           </div>
+          <div id="hon-mudar-bloco" style="padding:12px 14px;background:#F9FAFB;border:1px solid var(--border);border-radius:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-navy" onclick="abrirMudarHonorario()"><i class="ti ti-calendar-event"></i> Atualizar honorário a partir de um mês...</button>
+            <span style="font-size:12px;color:#6B7280;flex:1;min-width:220px">Muda o valor só dali para frente. Os meses anteriores e a dívida que o cliente já acumulou ficam como estão.</span>
+          </div>
         </div>
         <div id="tab5" style="display:none">
           <div class="field"><label>Observações</label><textarea id="c-obs" placeholder="Anotações importantes..."></textarea></div>
@@ -718,6 +722,32 @@ async function pagClientes(manter) {
           <input type="hidden" id="c-id">
           <button class="btn" onclick="fecharModal('ov-cliente')">Cancelar</button>
           <button class="btn btn-navy" onclick="salvarCliente()"><i class="ti ti-check"></i> Salvar cliente</button>
+        </div>
+      </div>
+    </div>
+    <!-- ATUALIZAR HONORÁRIO A PARTIR DE UM MÊS -->
+    <div class="overlay" id="ov-hon-mudar">
+      <div class="modal" style="width:640px">
+        <div class="modal-title">Atualizar honorário a partir de um mês</div>
+        <div class="modal-sub" id="hm-cliente"></div>
+        <div class="form-grid-2" style="margin-bottom:12px">
+          <div class="field"><label>Novo honorário mensal (R$)</label><input type="number" step="0.01" id="hm-valor" placeholder="0,00" oninput="atualizarMudarHonorario()"></div>
+          <div class="field"><label>Vale a partir de</label>
+            <div style="display:flex;gap:8px">
+              <select id="hm-mes" onchange="atualizarMudarHonorario()" style="flex:1">${meses.map((m, i) => `<option value="${i}">${m}</option>`).join('')}</select>
+              <input type="number" id="hm-ano" style="width:92px" onchange="atualizarMudarHonorario()" oninput="atualizarMudarHonorario()">
+            </div>
+          </div>
+        </div>
+        <div id="hm-previa" style="font-size:13px"></div>
+        <div class="field" style="margin-top:12px">
+          <label>Corrigir a dívida até o mês anterior (opcional)</label>
+          <input type="number" step="0.01" id="hm-divida" placeholder="Deixe em branco se a dívida acima está certa" oninput="atualizarMudarHonorario()">
+          <div style="font-size:11px;color:#9CA3AF;margin-top:2px">Só preencha se a dívida mostrada acima não bate com o que o cliente realmente deve. O sistema ajusta o "saldo devedor inicial" para chegar nesse valor.</div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" onclick="fecharModal('ov-hon-mudar')">Cancelar</button>
+          <button class="btn btn-navy" id="hm-salvar" onclick="salvarMudarHonorario()"><i class="ti ti-check"></i> Salvar mudança</button>
         </div>
       </div>
     </div>`;
@@ -871,6 +901,181 @@ function avisarMudancaStatus() {
     aviso.textContent = `O honorário mensal volta a contar a partir de ${meses[mesSel]}/${anoSel}.`;
   } else {
     aviso.textContent = '';
+  }
+}
+
+// ATUALIZAR HONORÁRIO A PARTIR DE UM MÊS
+// Calcula a dívida mês a mês do mesmo jeito do Contas a Receber (calcularSaldoDevedor), mas com os dados
+// de UM cliente passados de fora, para poder mostrar a prévia antes de gravar. fimIdx = só conta os meses ANTES dele.
+function simularDividaCliente(cl, hist, pags, saldoIni, fimIdx) {
+  const rows = [];
+  let saldo = saldoIni || 0;
+  if ((cl.honorario || 0) <= 0 && hist.length === 0) return { saldo, rows };
+  let ini = mesAnoIdx(RECEBER_INICIO_MES, RECEBER_INICIO_ANO);
+  if (cl.data_inicio) {
+    const d = new Date(cl.data_inicio + 'T00:00:00');
+    const i = mesAnoIdx(d.getMonth(), d.getFullYear());
+    if (i > ini) ini = i;
+  }
+  for (let idx = ini; idx < fimIdx; idx++) {
+    const mes = idx % 12, ano = Math.floor(idx / 12);
+    const vigentes = hist.filter(h => mesAnoIdx(h.mes, h.ano) <= idx).sort((a, b) => mesAnoIdx(b.ano, b.mes) - mesAnoIdx(a.ano, a.mes));
+    const hon = vigentes.length ? vigentes[0].valor : (cl.honorario || 0);
+    const pag = pags.find(p => p.mes === mes && p.ano === ano);
+    const rec = pag ? (pag.valor_recebido || 0) : 0;
+    saldo = Math.max(0, saldo + hon - rec);
+    rows.push({ mes, ano, hon, rec, saldo });
+  }
+  return { saldo, rows };
+}
+
+// Descobre o "saldo devedor inicial" que faz a dívida até fimIdx dar exatamente "alvo" (o saldo só sobe quando o inicial sobe).
+function acharSaldoInicialParaDivida(cl, hist, pags, fimIdx, alvo) {
+  const minimo = simularDividaCliente(cl, hist, pags, 0, fimIdx).saldo;
+  if (alvo < minimo - 0.005) return { impossivel: true, minimo };
+  let lo = 0, hi = Math.max(1, alvo + 1);
+  for (let k = 0; k < 40 && simularDividaCliente(cl, hist, pags, hi, fimIdx).saldo < alvo; k++) hi *= 2;
+  for (let k = 0; k < 60; k++) {
+    const meio = (lo + hi) / 2;
+    if (simularDividaCliente(cl, hist, pags, meio, fimIdx).saldo < alvo) lo = meio; else hi = meio;
+  }
+  let x = Math.round(hi * 100) / 100;
+  for (const ajuste of [0, -0.01, 0.01, -0.02, 0.02]) {
+    const t = Math.max(0, Math.round((x + ajuste) * 100) / 100);
+    if (Math.abs(simularDividaCliente(cl, hist, pags, t, fimIdx).saldo - alvo) < 0.005) return { valor: t };
+  }
+  return { valor: x, aproximado: true };
+}
+
+async function carregarDadosMudarHonorario(clienteId) {
+  const cl = (await api(`clientes?id=eq.${clienteId}&select=razao_social,honorario,data_inicio,status,saldo_devedor_inicial`))[0];
+  const hist = await api(`historico_honorario?cliente_id=eq.${clienteId}&select=valor,mes,ano`);
+  const pags = await api(`honorarios_pagamentos?cliente_id=eq.${clienteId}&select=mes,ano,valor_recebido`);
+  if (!cl || !Array.isArray(hist) || !Array.isArray(pags)) return null;
+  return { cl, hist, pags };
+}
+
+async function abrirMudarHonorario() {
+  const id = document.getElementById('c-id').value;
+  if (!id) { alert('Salve o cadastro do cliente primeiro. Depois você usa este botão para mudar o honorário a partir de um mês.'); return; }
+  const dados = await carregarDadosMudarHonorario(id);
+  if (!dados) { alert('Não consegui ler os dados do cliente agora. Tente de novo.'); return; }
+  if ((dados.cl.status || 'Ativo') !== 'Ativo') { alert('Este cliente não está Ativo (' + dados.cl.status + '). Primeiro volte o status para Ativo, depois mude o honorário.'); return; }
+  window._hm = dados;
+  document.getElementById('hm-cliente').textContent = `${dados.cl.razao_social} — honorário atual: ${fmt(dados.cl.honorario)}`;
+  document.getElementById('hm-valor').value = '';
+  document.getElementById('hm-mes').value = mesSel;
+  document.getElementById('hm-ano').value = anoSel;
+  document.getElementById('hm-divida').value = '';
+  atualizarMudarHonorario();
+  document.getElementById('ov-hon-mudar').classList.add('show');
+  document.getElementById('hm-valor').focus();
+}
+
+// Lê o formulário e devolve o que vai acontecer (usado pela prévia e ao salvar).
+function planoMudarHonorario() {
+  const h = window._hm;
+  const valorTxt = document.getElementById('hm-valor').value;
+  const novo = valorTxt === '' ? null : parseFloat(valorTxt);
+  const mes = parseInt(document.getElementById('hm-mes').value);
+  const ano = parseInt(document.getElementById('hm-ano').value);
+  const dividaTxt = document.getElementById('hm-divida').value;
+  const alvo = dividaTxt === '' ? null : parseFloat(dividaTxt);
+  const anoOk = ano >= 2020 && ano <= 2100;
+  const efIdx = anoOk ? mesAnoIdx(mes, ano) : null;
+  const plano = { novo, mes, ano, efIdx, alvo, anoOk, valido: novo !== null && !isNaN(novo) && novo >= 0 && anoOk && (alvo === null || (!isNaN(alvo) && alvo >= 0)) };
+  if (!anoOk) return plano;
+  plano.saldoIniAtual = h.cl.saldo_devedor_inicial || 0;
+  plano.atual = simularDividaCliente(h.cl, h.hist, h.pags, plano.saldoIniAtual, efIdx);
+  if (alvo !== null && !isNaN(alvo)) {
+    plano.ajuste = acharSaldoInicialParaDivida(h.cl, h.hist, h.pags, efIdx, alvo);
+    if (!plano.ajuste.impossivel) plano.depois = simularDividaCliente(h.cl, h.hist, h.pags, plano.ajuste.valor, efIdx);
+  }
+  return plano;
+}
+
+function atualizarMudarHonorario() {
+  const h = window._hm; if (!h) return;
+  const p = planoMudarHonorario();
+  const area = document.getElementById('hm-previa');
+  if (!p.anoOk) { area.innerHTML = '<div style="color:var(--danger)">Digite um ano válido (ex.: 2026).</div>'; return; }
+  const idxAnt = p.efIdx - 1;
+  const rotuloAnt = `${meses[((idxAnt % 12) + 12) % 12]}/${Math.floor(idxAnt / 12)}`;
+  const rotuloEf = `${meses[p.mes]}/${p.ano}`;
+  const hoje = new Date();
+  const passado = p.efIdx < mesAnoIdx(hoje.getMonth(), hoje.getFullYear());
+  const dividaMostrada = p.depois ? p.depois.saldo : p.atual.saldo;
+  const linhas = (p.depois || p.atual).rows;
+  let html = `
+    <div style="background:#F9FAFB;border:1px solid var(--border);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:6px">
+      <div>Dívida acumulada até <strong>${rotuloAnt}</strong>: <strong style="color:${dividaMostrada > 0 ? 'var(--danger)' : 'var(--success)'}">${fmt(dividaMostrada)}</strong>${p.depois ? ' <span style="color:#9CA3AF">(já com a sua correção)</span>' : ''}</div>
+      <div>De <strong>${rotuloEf}</strong> em diante: <strong>${p.novo === null || isNaN(p.novo) ? '—' : fmt(p.novo)}</strong> por mês <span style="color:#9CA3AF">(hoje: ${fmt(h.cl.honorario)})</span></div>
+      ${p.novo === null || isNaN(p.novo) ? '' : `<div>Em <strong>${rotuloEf}</strong> o cliente terá a pagar: <strong>${fmt(dividaMostrada + p.novo)}</strong> <span style="color:#9CA3AF">(dívida anterior + honorário do mês, sem contar pagamentos já lançados nesse mês)</span></div>`}
+    </div>`;
+  if (passado) html += `<div style="margin-top:8px;color:#92400E;background:#FEF3C7;border-radius:8px;padding:8px 12px;font-size:12px">⚠ ${rotuloEf} é um mês que já passou: a mudança também altera a dívida dos meses seguintes que já estão lançados.</div>`;
+  if (p.ajuste && p.ajuste.impossivel) html += `<div style="margin-top:8px;color:var(--danger);font-size:12px">Com os pagamentos já lançados, a dívida até ${rotuloAnt} não pode ser menor que ${fmt(p.ajuste.minimo)}. Para chegar em ${fmt(p.alvo)}, confira se há algum pagamento lançado errado em Contas a Receber.</div>`;
+  else if (p.ajuste) html += `<div style="margin-top:8px;font-size:12px;color:#6B7280">O "saldo devedor inicial" do cadastro vai mudar de ${fmt(p.saldoIniAtual)} para <strong>${fmt(p.ajuste.valor)}</strong>${p.ajuste.aproximado ? ' (aproximado)' : ''}.</div>`;
+  if (linhas.length) html += `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:var(--navy)">Ver mês a mês até ${rotuloAnt}</summary>
+      <table class="table" style="margin-top:6px;font-size:12px"><thead><tr><th>Mês</th><th>Honorário</th><th>Recebido</th><th>Dívida ao fim do mês</th></tr></thead><tbody>
+      ${linhas.map(r => `<tr><td>${meses[r.mes]}/${r.ano}</td><td>${fmt(r.hon)}</td><td>${fmt(r.rec)}</td><td>${fmt(r.saldo)}</td></tr>`).join('')}
+      </tbody></table></details>`;
+  area.innerHTML = html;
+}
+
+async function salvarMudarHonorario() {
+  const h = window._hm; if (!h) return;
+  const id = document.getElementById('c-id').value;
+  const p = planoMudarHonorario();
+  if (!p.valido) { alert('Preencha o novo honorário (um valor de 0 para cima) e o mês a partir do qual ele vale.'); return; }
+  if (p.ajuste && p.ajuste.impossivel) { alert('Não dá para chegar nessa dívida com os pagamentos lançados. Veja o aviso em vermelho na tela.'); return; }
+  const rotuloEf = `${meses[p.mes]}/${p.ano}`;
+  const atual = await carregarDadosMudarHonorario(id); // dados frescos, caso algo tenha mudado enquanto a tela estava aberta
+  if (!atual) { alert('Não consegui ler os dados do cliente agora. Nada foi alterado.'); return; }
+  const antigo = atual.cl.honorario || 0;
+  if (p.novo === antigo && !p.ajuste && !atual.hist.some(x => x.mes === p.mes && x.ano === p.ano)) { alert('O novo honorário é igual ao atual. Não há nada para mudar.'); return; }
+  if (!confirm(`Confirmar?\n\n• De ${rotuloEf} em diante: ${fmt(p.novo)} por mês (antes: ${fmt(antigo)}).\n• Os meses anteriores continuam com ${fmt(antigo)}.` + (p.ajuste ? `\n• Dívida até o mês anterior corrigida para ${fmt(p.alvo)}.` : ''))) return;
+  const btn = document.getElementById('hm-salvar');
+  btn.disabled = true;
+  const falhou = r => !Array.isArray(r);
+  try {
+    // 1) garante que o valor ANTIGO continue valendo nos meses anteriores (senão eles passariam a usar o valor novo)
+    let iniMes = RECEBER_INICIO_MES, iniAno = RECEBER_INICIO_ANO;
+    if (atual.cl.data_inicio) {
+      const d = new Date(atual.cl.data_inicio + 'T00:00:00');
+      if (mesAnoIdx(d.getMonth(), d.getFullYear()) > mesAnoIdx(iniMes, iniAno)) { iniMes = d.getMonth(); iniAno = d.getFullYear(); }
+    }
+    const primeiro = atual.hist.length ? Math.min(...atual.hist.map(x => mesAnoIdx(x.mes, x.ano))) : Infinity;
+    if (primeiro > mesAnoIdx(iniMes, iniAno) && p.efIdx > mesAnoIdx(iniMes, iniAno)) {
+      const r = await api('historico_honorario', 'POST', { cliente_id: id, valor: antigo, mes: iniMes, ano: iniAno });
+      if (falhou(r)) throw new Error(r && r.message ? r.message : 'não gravou o valor antigo');
+    }
+    // 2) o valor novo vale a partir do mês escolhido (apaga antes qualquer registro do mesmo mês)
+    await api(`historico_honorario?cliente_id=eq.${id}&mes=eq.${p.mes}&ano=eq.${p.ano}`, 'DELETE');
+    const r2 = await api('historico_honorario', 'POST', { cliente_id: id, valor: p.novo, mes: p.mes, ano: p.ano });
+    if (falhou(r2)) throw new Error(r2 && r2.message ? r2.message : 'não gravou o valor novo');
+    // 3) cadastro: o honorário "de referência" só muda se o mês escolhido já chegou; saldo inicial só se ela corrigiu a dívida
+    const hoje = new Date();
+    const patch = {};
+    if (p.efIdx <= mesAnoIdx(hoje.getMonth(), hoje.getFullYear())) patch.honorario = p.novo;
+    if (p.ajuste) patch.saldo_devedor_inicial = p.ajuste.valor;
+    let cadastro = { honorario: atual.cl.honorario, saldo: atual.cl.saldo_devedor_inicial || 0 };
+    if (Object.keys(patch).length) {
+      const r3 = await api(`clientes?id=eq.${id}`, 'PATCH', patch);
+      if (falhou(r3)) throw new Error('O valor foi gravado no histórico, mas o cadastro não atualizou: ' + (r3 && r3.message ? r3.message : 'erro'));
+      if ('honorario' in patch) cadastro.honorario = patch.honorario;
+      if ('saldo_devedor_inicial' in patch) cadastro.saldo = patch.saldo_devedor_inicial;
+    }
+    // 4) deixa o formulário aberto igual ao banco (senão o "Salvar cliente" depois gravaria o valor antigo por cima)
+    document.getElementById('c-honorario').value = cadastro.honorario || '';
+    document.getElementById('c-saldo-inicial').value = cadastro.saldo || '';
+    const emLista = clientesTodos.find(c => c.id === id);
+    if (emLista) { emLista.honorario = cadastro.honorario; emLista.saldo_devedor_inicial = cadastro.saldo; filtrarClientes(); }
+    fecharModal('ov-hon-mudar');
+    toast(`Honorário de ${fmt(p.novo)} valendo a partir de ${rotuloEf}!`, 'success');
+  } catch (e) {
+    alert('NÃO foi possível concluir: ' + e.message + '\n\nConfira em Contas a Receber antes de tentar de novo.');
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -1122,6 +1327,13 @@ async function salvarCliente() {
     const vinculosComObs = await api(`cliente_obrigacoes?cliente_id=eq.${id}&select=*`);
     if (Array.isArray(vinculosComObs)) vinculosComObs.forEach(v => { if (v.observacao) obsTarefaPorObrig[v.obrigacao_id] = v.observacao; if (v.momento) momentoPorObrig[v.obrigacao_id] = v.momento; });
     const clienteAntigo = (await api(`clientes?id=eq.${id}&select=honorario,data_inicio,status`))[0];
+    // Mudou o honorário direto no cadastro: o novo valor vale a partir do mês escolhido no topo do sistema. Confirma antes de gravar.
+    const statusAntes = clienteAntigo?.status || 'Ativo';
+    const mudouStatusHon = statusAntes !== dados.status && (statusAntes === 'Ativo' || dados.status === 'Ativo');
+    if (clienteAntigo && !mudouStatusHon && (clienteAntigo.honorario || 0) !== dados.honorario) {
+      const ok = confirm(`O honorário vai mudar de ${fmt(clienteAntigo.honorario)} para ${fmt(dados.honorario)}.\n\nO novo valor passa a valer a partir de ${meses[mesSel]}/${anoSel} (o mês escolhido no sistema). Os meses anteriores continuam com ${fmt(clienteAntigo.honorario)}.\n\nSe esse não é o mês certo, clique em Cancelar e use o botão "Atualizar honorário a partir de um mês..." na aba Honorários.\n\nConfirmar?`);
+      if (!ok) return;
+    }
     await api(`clientes?id=eq.${id}`, 'PATCH', dados);
     await api(`cliente_obrigacoes?cliente_id=eq.${id}`, 'DELETE');
     await api(`socios?cliente_id=eq.${id}`, 'DELETE');
@@ -6583,7 +6795,7 @@ async function baixarBackup() {
   const textoOriginal = btn.innerHTML;
   btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader"></i> Gerando backup...';
   try {
-    const tabelas = ['clientes','obrigacoes','cliente_obrigacoes','demandas','categorias','grupos_despesa','despesas','honorarios_pagamentos','despesas_pagamentos'];
+    const tabelas = ['clientes','obrigacoes','cliente_obrigacoes','demandas','categorias','grupos_despesa','despesas','honorarios_pagamentos','despesas_pagamentos','historico_honorario'];
     const backup = { gerado_em: new Date().toISOString() };
     for (const t of tabelas) { backup[t] = await api(`${t}?select=*`); }
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -6638,7 +6850,7 @@ async function baixarBackupCompleto() {
   btn.disabled = true;
   try {
     btn.innerHTML = '<i class="ti ti-loader"></i> Buscando dados...';
-    const tabelas = ['clientes','obrigacoes','cliente_obrigacoes','demandas','categorias','grupos_despesa','despesas','honorarios_pagamentos','despesas_pagamentos','documentos','certificados','links_envio_print','envios_print'];
+    const tabelas = ['clientes','obrigacoes','cliente_obrigacoes','demandas','categorias','grupos_despesa','despesas','honorarios_pagamentos','despesas_pagamentos','historico_honorario','documentos','certificados','links_envio_print','envios_print'];
     const backup = { gerado_em: new Date().toISOString() };
     for (const t of tabelas) { backup[t] = await api(`${t}?select=*`); }
 

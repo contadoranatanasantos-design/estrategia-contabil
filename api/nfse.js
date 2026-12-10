@@ -289,9 +289,9 @@ async function consultarNfse(amb, chaveAcesso, chave) {
 }
 
 // ---------- Supabase (sempre com o login dela) ----------
-async function sb(token, caminho, { method = 'GET', body } = {}) {
+async function sb(token, caminho, { method = 'GET', body, prefer = 'return=representation' } = {}) {
   const r = await fetch(`${SB_URL}/rest/v1/${caminho}`, {
-    method, headers: { apikey: SB_KEY, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+    method, headers: { apikey: SB_KEY, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Prefer: prefer },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const txt = await r.text();
@@ -457,7 +457,171 @@ async function acaoPdf(token, { emissao_id }) {
   return { ok: true, pdf_b64: pdf.b64 };
 }
 
-const ACOES = { testar_certificado: acaoTestarCertificado, testar: acaoTestar, emitir: acaoEmitir, pdf: acaoPdf };
+// ---------- BUSCAR NOTAS NO PORTAL NACIONAL (clientes que emitem sozinhos) ----------
+// Fonte oficial: "Manual dos Contribuintes – APIs do ADN" v1.1 (03/11/2026), gov.br/nfse:
+//   GET /DFe/{NSU} "retorna os documentos fiscais de serviço" em que o contribuinte "figure como emitente,
+//   tomador ou intermediário"; consulta do próprio contribuinte = certificado dele, sem procuração.
+//   E2220/E2230 (HTTP 404) = não há mais documentos a partir do NSU.
+// Como andar pelo NSU (manual dos municípios v2.1, 23/11/2026, "GET /DFe/{UltimoNSU}"): informa-se o ÚLTIMO NSU
+//   conhecido e a Receita devolve até 50 dos próximos. Quando ela diz que não há mais nada, é preciso
+//   "aguardar um tempo mínimo de uma hora para efetuar uma nova solicitação". O sistema respeita essa hora.
+// Só CONSULTA: nada é emitido nem alterado na Receita.
+// O formato exato da resposta não está no PDF (só na Swagger, que exige certificado). Por isso a leitura
+// aceita as variações de nome de campo e, se vier algo que não reconheço, para e devolve o que veio.
+
+function textoDoArquivo(b64) {
+  if (!b64) return '';
+  const buf = Buffer.from(String(b64), 'base64');
+  if (buf[0] === 0x1f && buf[1] === 0x8b) return zlib.gunzipSync(buf).toString('utf8');
+  const t = buf.toString('utf8');
+  return t.trim().startsWith('<') ? t : String(b64); // às vezes já vem como XML puro
+}
+function primeiro(obj, ...nomes) { for (const n of nomes) if (obj && obj[n] !== undefined && obj[n] !== null) return obj[n]; return undefined; }
+function trecho(xml, caminho) { // "toma" → conteúdo do primeiro <toma>...</toma>
+  const m = String(xml).match(new RegExp(`<${caminho}[\\s>][\\s\\S]*?</${caminho}>`));
+  return m ? m[0] : '';
+}
+function docDe(xml) { const m = String(xml).match(/<(?:CNPJ|CPF)>(\d+)<\/(?:CNPJ|CPF)>/); return m ? m[1] : ''; }
+const num = v => (v === null || v === undefined || v === '' ? null : Number(v));
+
+// Lê uma NFS-e (XML do leiaute nacional) e devolve a linha para nfse_baixadas.
+function lerNfseBaixada(xml, cnpjCliente) {
+  const dps = trecho(xml, 'infDPS');
+  const emit = trecho(xml, 'emit'), toma = trecho(dps, 'toma'), prest = trecho(dps, 'prest'), interm = trecho(dps, 'interm');
+  const chave = ((String(xml).match(/<infNFSe[^>]*Id="NFS(\d{50})"/) || [])[1]) || null;
+  const docEmit = docDe(emit) || docDe(prest);
+  const docToma = docDe(toma);
+  let papel = 'intermediario';
+  if (docEmit === cnpjCliente) papel = 'emitida';
+  else if (docToma === cnpjCliente) papel = 'tomada';
+  const outro = papel === 'emitida' ? toma : (emit || prest);
+  const tpRet = campoXml(dps, 'tpRetISSQN');
+  return {
+    chave_acesso: chave,
+    papel,
+    numero_nfse: campoXml(xml, 'nNFSe'),
+    emitida_em: campoXml(dps, 'dhEmi'),
+    competencia: campoXml(dps, 'dCompet'),
+    valor: num(campoXml(trecho(dps, 'vServPrest'), 'vServ')),
+    valor_liquido: num(campoXml(trecho(xml, 'valores'), 'vLiq')),
+    iss_retido: tpRet ? tpRet !== '1' : null,
+    contraparte_doc: docDe(outro) || null,
+    contraparte_nome: campoXml(outro, 'xNome'),
+    municipio_emissor: campoXml(xml, 'xLocEmi')
+  };
+}
+// Evento: devolve { chave, tipo } (101101 = cancelamento; 105102 = cancelamento por substituição).
+function lerEvento(xml) {
+  const chave = campoXml(xml, 'chNFSe');
+  const tipo = (String(xml).match(/<e(\d{6})[\s>]/) || [])[1] || null;
+  return chave && tipo ? { chave, tipo } : null;
+}
+const SITUACAO_POR_EVENTO = { '101101': 'cancelada', '105102': 'substituida' };
+
+// Pede uma página à Receita. Tenta o caminho /contribuintes/DFe e, se a rota não existir, /DFe.
+async function pedirPaginaDfe(nsu, chave, estado) {
+  const base = AMBIENTES.producao.adn;
+  const caminhos = estado.caminho ? [estado.caminho] : ['/contribuintes/DFe', '/DFe'];
+  let ultimo;
+  for (const c of caminhos) {
+    const r = await chamar(`${base}${c}/${nsu}?lote=true`, { chave, timeout: 30000 });
+    const j = json(r);
+    const erros = errosDa(j);
+    ultimo = { r, j, erros };
+    const rotaNaoExiste = r.status === 404 && !erros.length && !primeiro(j, 'LoteDFe', 'loteDFe', 'StatusProcessamento', 'statusProcessamento');
+    if (rotaNaoExiste && caminhos.length > 1) continue;
+    estado.caminho = c;
+    return ultimo;
+  }
+  return ultimo;
+}
+
+async function acaoBaixarNotas(token, { cliente_id }) {
+  const inicio = Date.now();
+  const [cl] = await sb(token, `clientes?id=eq.${cliente_id}&select=id,cnpj,razao_social`);
+  if (!cl) throw new ErroNfse('Cliente não encontrado.');
+  const cnpjCliente = dig(cl.cnpj);
+  const chave = await baixarCertificado(token, cliente_id);
+  if (chave.cnpj && chave.cnpj !== cnpjCliente) throw new ErroNfse(`O certificado guardado é de outro CNPJ (${chave.cnpj}). Confira o certificado deste cliente.`);
+  let [cfg] = await sb(token, `nfse_busca_clientes?cliente_id=eq.${cliente_id}&select=*`);
+  if (!cfg) [cfg] = await sb(token, 'nfse_busca_clientes', { method: 'POST', body: { cliente_id } });
+  let nsu = Number(cfg.ultimo_nsu || 0);
+  if (cfg.fim_em && Date.now() - new Date(cfg.fim_em).getTime() < 3600000) {
+    const libera = new Date(new Date(cfg.fim_em).getTime() + 3600000);
+    return { ok: true, novas: 0, eventos: 0, terminou: true, aguardar: true, ultimo_nsu: nsu,
+      mensagem: `A Receita pede 1 hora de intervalo depois de uma busca sem notas novas. Pode buscar de novo a partir das ${libera.toLocaleTimeString('pt-BR', { timeZone: 'America/Maceio', hour: '2-digit', minute: '2-digit' })}.` };
+  }
+  const estado = {};
+  let novas = 0, eventos = 0, paginas = 0, fim = false;
+  const registrar = (extra) => sb(token, `nfse_busca_clientes?cliente_id=eq.${cliente_id}`, { method: 'PATCH', body: { ultimo_nsu: nsu, ultima_busca_em: new Date().toISOString(), ...extra } });
+
+  try {
+    while (Date.now() - inicio < 40000 && paginas < 40) {
+      paginas++;
+      const { r, j, erros } = await pedirPaginaDfe(nsu, chave, estado); // último NSU conhecido
+      if (erros.some(e => ['E2220', 'E2230'].includes(e.codigo)) || /NENHUM/i.test(String(primeiro(j, 'StatusProcessamento', 'statusProcessamento') || ''))) { fim = true; break; }
+      if (erros.length || r.status >= 300) {
+        const msg = `A Receita recusou a consulta (HTTP ${r.status}): ${textoErros(erros) || JSON.stringify(j).slice(0, 300)}`;
+        await registrar({ ultimo_erro: msg });
+        return { ok: false, mensagem: msg, novas, eventos };
+      }
+      const lote = primeiro(j, 'LoteDFe', 'loteDFe', 'Lote', 'lote', 'Documentos', 'documentos') || [];
+      if (!Array.isArray(lote)) {
+        const msg = 'A Receita respondeu num formato que o sistema ainda não conhece. Nada foi gravado. Mostre ao Claude: ' + JSON.stringify(j).slice(0, 400);
+        await registrar({ ultimo_erro: msg });
+        return { ok: false, mensagem: msg, novas, eventos, resposta: Object.keys(j || {}) };
+      }
+      if (!lote.length) { fim = true; break; }
+      const notas = [], evs = [];
+      let maior = nsu;
+      for (const d of lote) {
+        const n = Number(primeiro(d, 'NSU', 'Nsu', 'nsu') || 0);
+        if (n > maior) maior = n;
+        const xml = textoDoArquivo(primeiro(d, 'ArquivoXml', 'arquivoXml', 'Xml', 'xml', 'XmlGZipB64', 'xmlGZipB64'));
+        if (!xml) continue;
+        if (/<infNFSe[\s>]/.test(xml)) {
+          const linha = lerNfseBaixada(xml, cnpjCliente);
+          if (!linha.chave_acesso) linha.chave_acesso = primeiro(d, 'ChaveAcesso', 'chaveAcesso');
+          if (linha.chave_acesso) notas.push({ ...linha, cliente_id, nsu: n || null, xml_nfse: xml });
+        } else {
+          const ev = lerEvento(xml);
+          if (ev) evs.push({ cliente_id, chave_acesso: ev.chave, tipo: ev.tipo, nsu: n || null });
+        }
+      }
+      if (maior <= nsu) { fim = true; break; } // nada avançou: evita repetir a mesma página
+      if (evs.length) {
+        await sb(token, 'nfse_baixadas_eventos?on_conflict=cliente_id,chave_acesso,tipo', { method: 'POST', body: evs, prefer: 'resolution=ignore-duplicates,return=minimal' });
+        eventos += evs.length;
+      }
+      if (notas.length) {
+        // Cancelamento que chegou antes (ou na mesma página) da nota.
+        const chaves = notas.map(x => x.chave_acesso);
+        const ja = await sb(token, `nfse_baixadas_eventos?cliente_id=eq.${cliente_id}&chave_acesso=in.(${chaves.join(',')})&select=chave_acesso,tipo`);
+        for (const x of notas) {
+          const ev = (ja || []).find(e => e.chave_acesso === x.chave_acesso && SITUACAO_POR_EVENTO[e.tipo]);
+          x.situacao = ev ? SITUACAO_POR_EVENTO[ev.tipo] : 'normal';
+        }
+        await sb(token, 'nfse_baixadas?on_conflict=cliente_id,chave_acesso', { method: 'POST', body: notas, prefer: 'resolution=merge-duplicates,return=minimal' });
+        novas += notas.length;
+      }
+      // Cancelamento de nota que já estava guardada.
+      for (const ev of evs) {
+        const sit = SITUACAO_POR_EVENTO[ev.tipo];
+        if (sit) await sb(token, `nfse_baixadas?cliente_id=eq.${cliente_id}&chave_acesso=eq.${ev.chave_acesso}`, { method: 'PATCH', body: { situacao: sit }, prefer: 'return=minimal' });
+      }
+      nsu = maior;
+      await registrar({ ultimo_erro: null });
+    }
+    await registrar({ ultimo_erro: null, fim_em: fim ? new Date().toISOString() : null });
+    return { ok: true, novas, eventos, terminou: fim, ultimo_nsu: nsu };
+  } catch (err) {
+    const msg = err.message === 'TEMPO_ESGOTADO' ? 'A Receita demorou para responder. Clique em Buscar de novo: o sistema continua de onde parou.' : err.message;
+    await registrar({ ultimo_erro: msg }).catch(() => {});
+    throw new ErroNfse(msg, err.status || 502);
+  }
+}
+
+const ACOES = { testar_certificado: acaoTestarCertificado, testar: acaoTestar, emitir: acaoEmitir, pdf: acaoPdf, baixar_notas: acaoBaixarNotas };
 
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -479,3 +643,6 @@ module.exports.montarInfDps = montarInfDps;
 module.exports.assinarDps = assinarDps;
 module.exports.lerPfx = lerPfx;
 module.exports.idDps = idDps;
+module.exports.lerNfseBaixada = lerNfseBaixada;
+module.exports.lerEvento = lerEvento;
+module.exports.textoDoArquivo = textoDoArquivo;

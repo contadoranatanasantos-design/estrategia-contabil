@@ -1907,8 +1907,12 @@ async function verDemanda(obId, obNome) {
                   <input type="text" class="nf-inline-numero" data-nota-id="${notasCliente[0]?.id||''}" value="${notasCliente[0]?.numero_nf||''}" placeholder="Nº NF" onblur="salvarNotaInline(this,'${co.cliente_id}','${obId}')" style="width:70px;height:30px;padding:0 6px;border-radius:6px;border:1.5px solid #E5E7EB;font-size:12px">
                   <input type="text" inputmode="numeric" class="nf-inline-valor" data-nota-id="${notasCliente[0]?.id||''}" value="${notasCliente[0]?.valor_nf!=null?formatarMoeda(notasCliente[0].valor_nf):''}" placeholder="Valor" oninput="aplicarMascaraMoeda(this)" onblur="salvarNotaInline(this,'${co.cliente_id}','${obId}')" style="width:90px;height:30px;padding:0 6px;border-radius:6px;border:1.5px solid #E5E7EB;font-size:12px">
                   <button class="btn btn-sm" title="Mais de uma nota pra esse cliente?" onclick="abrirNotasCliente('${co.cliente_id}','${obId}','${nomeEsc}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-plus"></i></button>
+                  <button class="btn btn-sm btn-copiar-fat" title="Copiar o faturamento (para colar no PGDAS-D)" onclick="copiarFaturamento(this)"><i class="ti ti-copy"></i></button>
                 </div>` : `
-                <button class="btn btn-sm no-print" onclick="abrirNotasCliente('${co.cliente_id}','${obId}','${nomeEsc}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-file-invoice"></i> ${notasCliente.length} nota(s) · R$ ${formatarMoeda(totalCliente)}</button>`}
+                <div class="no-print" style="display:flex;gap:4px;align-items:center">
+                <button class="btn btn-sm" onclick="abrirNotasCliente('${co.cliente_id}','${obId}','${nomeEsc}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-file-invoice"></i> ${notasCliente.length} nota(s) · R$ ${formatarMoeda(totalCliente)}</button>
+                <button class="btn btn-sm btn-copiar-fat" title="Copiar o TOTAL das ${notasCliente.length} notas (para colar no PGDAS-D)" onclick="copiarFaturamento(this, ${totalCliente})"><i class="ti ti-copy"></i></button>
+                </div>`}
                 <div class="so-impressao">${notasCliente.length===0?'—':notasCliente.map(n=>`NF ${n.numero_nf||'—'} - R$ ${formatarMoeda(n.valor_nf)}`).join('<br>')}</div>
               </td>` : ''}
               <td class="no-print"><div style="display:flex;gap:6px">
@@ -2145,6 +2149,25 @@ async function salvarSegmentoDemanda(select, clienteId) {
 function ajustarAlturaObs(el) {
   el.style.height = 'auto';
   el.style.height = Math.max(32, el.scrollHeight + 2) + 'px';
+}
+
+// Botão de copiar ao lado do valor (11/12/2026): copia o faturamento do cliente no mês para colar no PGDAS-D.
+// Uma nota: o valor que está na caixa (mesmo se acabou de digitar). Várias notas: o total delas.
+// Copia sem ponto de milhar (ex.: 8139,35), que o campo de receita do PGDAS-D aceita ao colar.
+async function copiarFaturamento(btn, total) {
+  let valor = total;
+  if (valor === undefined) {
+    const inp = btn.closest('td').querySelector('.nf-inline-valor');
+    valor = inp ? valorMascaraParaNumero(inp.value) : null;
+  }
+  if (valor === null || valor === undefined || isNaN(valor)) { toast('Este cliente ainda não tem valor lançado.', 'error'); return; }
+  const texto = Number(valor).toFixed(2).replace('.', ',');
+  try { await navigator.clipboard.writeText(texto); }
+  catch (x) { const t = document.createElement('textarea'); t.value = texto; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
+  // Fica verde até recarregar a tela: ajuda a ver por onde já passou.
+  btn.classList.add('btn-success');
+  btn.innerHTML = '<i class="ti ti-check"></i>';
+  toast(`Copiado: ${texto}`, 'success');
 }
 
 async function salvarNotaInline(inputEl, clienteId, obId) {

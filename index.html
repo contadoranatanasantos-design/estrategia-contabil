@@ -1907,11 +1907,11 @@ async function verDemanda(obId, obNome) {
                   <input type="text" class="nf-inline-numero" data-nota-id="${notasCliente[0]?.id||''}" value="${notasCliente[0]?.numero_nf||''}" placeholder="Nº NF" onblur="salvarNotaInline(this,'${co.cliente_id}','${obId}')" style="width:70px;height:30px;padding:0 6px;border-radius:6px;border:1.5px solid #E5E7EB;font-size:12px">
                   <input type="text" inputmode="numeric" class="nf-inline-valor" data-nota-id="${notasCliente[0]?.id||''}" value="${notasCliente[0]?.valor_nf!=null?formatarMoeda(notasCliente[0].valor_nf):''}" placeholder="Valor" oninput="aplicarMascaraMoeda(this)" onblur="salvarNotaInline(this,'${co.cliente_id}','${obId}')" style="width:90px;height:30px;padding:0 6px;border-radius:6px;border:1.5px solid #E5E7EB;font-size:12px">
                   <button class="btn btn-sm" title="Mais de uma nota pra esse cliente?" onclick="abrirNotasCliente('${co.cliente_id}','${obId}','${nomeEsc}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-plus"></i></button>
-                  <button class="btn btn-sm btn-copiar-fat" title="Copiar o faturamento (para colar no PGDAS-D)" onclick="copiarFaturamento(this)"><i class="ti ti-copy"></i></button>
+                  ${botaoCopiarFat(obId, co.cliente_id, 'Copiar o faturamento (para colar no PGDAS-D)', '')}
                 </div>` : `
                 <div class="no-print" style="display:flex;gap:4px;align-items:center">
                 <button class="btn btn-sm" onclick="abrirNotasCliente('${co.cliente_id}','${obId}','${nomeEsc}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-file-invoice"></i> ${notasCliente.length} nota(s) · R$ ${formatarMoeda(totalCliente)}</button>
-                <button class="btn btn-sm btn-copiar-fat" title="Copiar o TOTAL das ${notasCliente.length} notas (para colar no PGDAS-D)" onclick="copiarFaturamento(this, ${totalCliente})"><i class="ti ti-copy"></i></button>
+                ${botaoCopiarFat(obId, co.cliente_id, `Copiar o TOTAL das ${notasCliente.length} notas (para colar no PGDAS-D)`, totalCliente)}
                 </div>`}
                 <div class="so-impressao">${notasCliente.length===0?'—':notasCliente.map(n=>`NF ${n.numero_nf||'—'} - R$ ${formatarMoeda(n.valor_nf)}`).join('<br>')}</div>
               </td>` : ''}
@@ -2154,6 +2154,24 @@ function ajustarAlturaObs(el) {
 // Botão de copiar ao lado do valor (11/12/2026): copia o faturamento do cliente no mês para colar no PGDAS-D.
 // Uma nota: o valor que está na caixa (mesmo se acabou de digitar). Várias notas: o total delas.
 // Copia sem ponto de milhar (ex.: 8139,35), que o campo de receita do PGDAS-D aceita ao colar.
+// O verde FICA (11/12/2026, pedido dela): vira um checklist de "já copiei / já fiz o Simples" do cliente no mês.
+// Guardado neste computador (localStorage fat_copiado_TAREFA_ANO_MES). Botão direito no verde desmarca.
+const chaveFatCopiado = obId => `fat_copiado_${obId}_${anoSel}_${mesSel}`;
+function fatCopiados(obId) { try { return new Set(JSON.parse(localStorage.getItem(chaveFatCopiado(obId)) || '[]')); } catch (x) { return new Set(); } }
+function botaoCopiarFat(obId, clienteId, titulo, total) {
+  const ok = fatCopiados(obId).has(clienteId);
+  return `<button class="btn btn-sm btn-copiar-fat ${ok ? 'btn-success' : ''}" data-ob="${obId}" data-cliente="${clienteId}"
+    title="${titulo}${ok ? ' — já copiado (botão direito desmarca)' : ''}" onclick="copiarFaturamento(this${total === '' ? '' : ', ' + Number(total)})"
+    oncontextmenu="event.preventDefault();desmarcarFatCopiado(this)"><i class="ti ti-${ok ? 'check' : 'copy'}"></i></button>`;
+}
+function desmarcarFatCopiado(btn) {
+  const { ob, cliente } = btn.dataset, s = fatCopiados(ob);
+  if (!s.has(cliente)) return;
+  s.delete(cliente);
+  localStorage.setItem(chaveFatCopiado(ob), JSON.stringify([...s]));
+  btn.classList.remove('btn-success'); btn.innerHTML = '<i class="ti ti-copy"></i>';
+  toast('Desmarcado.', '');
+}
 async function copiarFaturamento(btn, total) {
   let valor = total;
   if (valor === undefined) {
@@ -2164,7 +2182,11 @@ async function copiarFaturamento(btn, total) {
   const texto = Number(valor).toFixed(2).replace('.', ',');
   try { await navigator.clipboard.writeText(texto); }
   catch (x) { const t = document.createElement('textarea'); t.value = texto; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
-  // Fica verde até recarregar a tela: ajuda a ver por onde já passou.
+  // Fica verde e guardado: é o checklist dela de quem já foi feito no PGDAS-D.
+  if (btn.dataset.ob && btn.dataset.cliente) {
+    const s = fatCopiados(btn.dataset.ob); s.add(btn.dataset.cliente);
+    localStorage.setItem(chaveFatCopiado(btn.dataset.ob), JSON.stringify([...s]));
+  }
   btn.classList.add('btn-success');
   btn.innerHTML = '<i class="ti ti-check"></i>';
   toast(`Copiado: ${texto}`, 'success');

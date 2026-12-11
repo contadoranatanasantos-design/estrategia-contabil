@@ -2162,7 +2162,11 @@ function botaoCopiarFat(obId, clienteId, titulo, total) {
   const ok = fatCopiados(obId).has(clienteId);
   return `<button class="btn btn-sm btn-copiar-fat ${ok ? 'btn-success' : ''}" data-ob="${obId}" data-cliente="${clienteId}"
     title="${titulo}${ok ? ' — já copiado (botão direito desmarca)' : ''}" onclick="copiarFaturamento(this${total === '' ? '' : ', ' + Number(total)})"
-    oncontextmenu="event.preventDefault();desmarcarFatCopiado(this)"><i class="ti ti-${ok ? 'check' : 'copy'}"></i></button>`;
+    oncontextmenu="event.preventDefault();desmarcarFatCopiado(this)"><i class="ti ti-${ok ? 'check' : 'copy'}"></i></button>${ok ? botaoDesfazerFat() : ''}`;
+}
+// Botão "desfazer" ao lado do verde (11/12/2026: ela marcou em dezembro quando era para ser novembro).
+function botaoDesfazerFat() {
+  return `<button class="btn btn-sm btn-desfazer-fat" title="Desfazer: tirar o verde (não apaga nada da nota)" onclick="desmarcarFatCopiado(this.previousElementSibling)"><i class="ti ti-arrow-back-up"></i></button>`;
 }
 function desmarcarFatCopiado(btn) {
   const { ob, cliente } = btn.dataset, s = fatCopiados(ob);
@@ -2170,6 +2174,7 @@ function desmarcarFatCopiado(btn) {
   s.delete(cliente);
   localStorage.setItem(chaveFatCopiado(ob), JSON.stringify([...s]));
   btn.classList.remove('btn-success'); btn.innerHTML = '<i class="ti ti-copy"></i>';
+  if (btn.nextElementSibling && btn.nextElementSibling.classList.contains('btn-desfazer-fat')) btn.nextElementSibling.remove();
   toast('Desmarcado.', '');
 }
 async function copiarFaturamento(btn, total) {
@@ -2189,6 +2194,7 @@ async function copiarFaturamento(btn, total) {
   }
   btn.classList.add('btn-success');
   btn.innerHTML = '<i class="ti ti-check"></i>';
+  if (btn.dataset.ob && !(btn.nextElementSibling && btn.nextElementSibling.classList.contains('btn-desfazer-fat'))) btn.insertAdjacentHTML('afterend', botaoDesfazerFat());
   toast(`Copiado: ${texto}`, 'success');
 }
 

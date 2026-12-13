@@ -4383,7 +4383,8 @@ async function verArquivos(clienteId, pathStr) {
   const path = pathStr.split(',');
   const tipo = path[path.length-1];
   const info = pastaNode(path);
-  const cl = (await api(`clientes?id=eq.${clienteId}&select=razao_social,telefone,observacoes_fiscais`))[0];
+  const cl = (await api(`clientes?id=eq.${clienteId}&select=razao_social,telefone,observacoes_fiscais,cnpj`))[0];
+  window._documentosCliente = cl;
   const documentos = await api(`documentos?cliente_id=eq.${clienteId}&mes=eq.${mesSel}&ano=eq.${anoSel}&tipo=eq.${tipo}&order=created_at`);
   window._documentosAtual = documentos;
   const labels = caminhoLabels(path);
@@ -4422,9 +4423,10 @@ async function verArquivos(clienteId, pathStr) {
           ${documentos.length === 0 ? '<tr><td colspan="4" style="text-align:center;padding:24px;color:#9CA3AF">Nenhum arquivo anexado ainda.</td></tr>' :
           documentos.map((d, i) => `<tr>
             <td><input type="checkbox" class="check-arquivo" data-id="${d.id}" checked></td>
-            <td style="font-weight:500">${d.nome_arquivo}</td>
+            <td style="font-weight:500;cursor:pointer" title="Clique para visualizar" onclick="visualizarDocumento(${i})">${d.nome_arquivo}</td>
             <td>${new Date(d.created_at).toLocaleDateString('pt-BR')}</td>
             <td><div style="display:flex;gap:6px">
+              <button class="btn btn-sm" title="Visualizar sem baixar" onclick="visualizarDocumento(${i})"><i class="ti ti-eye"></i> Ver</button>
               <button class="btn btn-sm" onclick="renomearDocumento(${i})"><i class="ti ti-edit"></i></button>
               <button class="btn btn-sm" onclick="baixarDocumento(${i})"><i class="ti ti-download"></i></button>
               <button class="btn btn-sm btn-danger" onclick="excluirDocumento(${i})"><i class="ti ti-trash"></i></button>
@@ -4461,7 +4463,8 @@ async function salvarObsGuias(clienteId) {
 async function verArquivosPastinha(clienteId, pathStr, subpasta) {
   const path = pathStr.split(',');
   const tipo = path[path.length-1];
-  const cl = (await api(`clientes?id=eq.${clienteId}&select=razao_social,telefone`))[0];
+  const cl = (await api(`clientes?id=eq.${clienteId}&select=razao_social,telefone,cnpj`))[0];
+  window._documentosCliente = cl;
   const documentos = await api(`documentos?cliente_id=eq.${clienteId}&tipo=eq.${tipo}&subpasta=eq.${encodeURIComponent(subpasta)}&order=created_at`);
   window._documentosAtual = documentos;
   const labels = caminhoLabels(path);
@@ -4493,9 +4496,10 @@ async function verArquivosPastinha(clienteId, pathStr, subpasta) {
           ${documentos.length === 0 ? '<tr><td colspan="4" style="text-align:center;padding:24px;color:#9CA3AF">Nenhum arquivo anexado ainda.</td></tr>' :
           documentos.map((d, i) => `<tr>
             <td><input type="checkbox" class="check-arquivo" data-id="${d.id}" checked></td>
-            <td style="font-weight:500">${d.nome_arquivo}</td>
+            <td style="font-weight:500;cursor:pointer" title="Clique para visualizar" onclick="visualizarDocumento(${i})">${d.nome_arquivo}</td>
             <td>${new Date(d.created_at).toLocaleDateString('pt-BR')}</td>
             <td><div style="display:flex;gap:6px">
+              <button class="btn btn-sm" title="Visualizar sem baixar" onclick="visualizarDocumento(${i})"><i class="ti ti-eye"></i> Ver</button>
               <button class="btn btn-sm" onclick="renomearDocumento(${i})"><i class="ti ti-edit"></i></button>
               <button class="btn btn-sm" onclick="baixarDocumento(${i})"><i class="ti ti-download"></i></button>
               <button class="btn btn-sm btn-danger" onclick="excluirDocumento(${i})"><i class="ti ti-trash"></i></button>
@@ -4568,6 +4572,116 @@ async function baixarDocumento(i) {
     toast('Erro ao gerar link de download.', 'error');
   }
 }
+
+// VISUALIZAR documento dentro do sistema, sem baixar (PDF, imagem, XML/texto e Word)
+let _verDoc = null; // { i, url }
+
+function tipoDeVisualizacao(nome) {
+  const ext = String(nome || '').toLowerCase().split('.').pop();
+  if (ext === 'pdf') return { modo: 'pdf', mime: 'application/pdf' };
+  const imagens = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
+  if (imagens[ext]) return { modo: 'imagem', mime: imagens[ext] };
+  if (['xml', 'txt', 'csv', 'json'].includes(ext)) return { modo: 'texto', mime: 'text/plain' };
+  if (ext === 'docx') return { modo: 'word', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+  return { modo: 'outro', mime: 'application/octet-stream' };
+}
+
+// Tira só o texto de um .docx (parágrafo por linha) para conferência
+async function textoDoWord(blob) {
+  const zip = await JSZip.loadAsync(blob);
+  const xml = new DOMParser().parseFromString(await zip.file('word/document.xml').async('string'), 'application/xml');
+  return Array.from(xml.getElementsByTagName('w:p')).map(p =>
+    Array.from(p.getElementsByTagName('*')).map(n => n.nodeName === 'w:t' ? n.textContent : (n.nodeName === 'w:tab' || n.nodeName === 'w:br') ? ' ' : '').join('')
+  ).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function fecharVerDocumento() {
+  if (_verDoc && _verDoc.url) URL.revokeObjectURL(_verDoc.url);
+  _verDoc = null;
+  const ov = document.getElementById('ov-ver-doc');
+  if (ov) { ov.classList.remove('show'); ov.innerHTML = ''; }
+}
+
+function baixarDoVisualizador() {
+  const d = _verDoc && window._documentosAtual[_verDoc.i];
+  if (!d || !_verDoc.url) { toast('Espere o documento terminar de abrir.', 'error'); return; }
+  const a = document.createElement('a');
+  a.href = _verDoc.url; a.download = d.nome_arquivo;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+async function visualizarDocumento(i) {
+  const docs = window._documentosAtual || [];
+  const d = docs[i];
+  if (!d) return;
+  let ov = document.getElementById('ov-ver-doc');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'ov-ver-doc';
+    ov.className = 'overlay no-print';
+    ov.addEventListener('click', e => { if (e.target === ov) fecharVerDocumento(); });
+    document.body.appendChild(ov);
+  }
+  if (_verDoc && _verDoc.url) URL.revokeObjectURL(_verDoc.url);
+  const atual = _verDoc = { i, url: null };
+  const onde = document.querySelector('#content .card-header div')?.textContent || '';
+  const cnpj = window._documentosCliente?.cnpj;
+  ov.innerHTML = `
+    <div class="modal" style="width:min(1000px,96vw);height:92vh;max-height:92vh;display:flex;flex-direction:column;padding:16px;overflow:hidden">
+      <div style="display:flex;gap:10px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px">
+        <div style="min-width:240px;flex:1">
+          <div style="font-weight:600;color:var(--navy);font-size:15px;overflow-wrap:anywhere">${escaparTexto(d.nome_arquivo)}</div>
+          <div style="font-size:12px;color:#6B7280">${escaparTexto(onde)}</div>
+          ${cnpj ? `<div style="font-size:12px;color:#6B7280">CNPJ do cliente desta pasta: <strong>${escaparTexto(cnpj)}</strong></div>` : ''}
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button class="btn btn-sm" title="Arquivo anterior" onclick="visualizarDocumento(${i - 1})" ${i === 0 ? 'disabled style="opacity:.4"' : ''}><i class="ti ti-chevron-left"></i></button>
+          <span style="font-size:12px;color:#9CA3AF">${i + 1} de ${docs.length}</span>
+          <button class="btn btn-sm" title="Próximo arquivo" onclick="visualizarDocumento(${i + 1})" ${i === docs.length - 1 ? 'disabled style="opacity:.4"' : ''}><i class="ti ti-chevron-right"></i></button>
+          <button class="btn btn-sm" onclick="baixarDoVisualizador()"><i class="ti ti-download"></i> Baixar</button>
+          <button class="btn btn-sm btn-navy" onclick="fecharVerDocumento()"><i class="ti ti-x"></i> Fechar</button>
+        </div>
+      </div>
+      <div id="ver-doc-area" style="flex:1;min-height:0;display:flex;flex-direction:column;background:#F9FAFB;border:1px solid var(--border);border-radius:8px;overflow:auto">
+        <div style="margin:auto;color:#9CA3AF;font-size:13px"><i class="ti ti-loader"></i> Abrindo...</div>
+      </div>
+    </div>`;
+  ov.classList.add('show');
+  const area = document.getElementById('ver-doc-area');
+  const aviso = msg => { area.innerHTML = `<div style="margin:auto;padding:24px;text-align:center;color:#6B7280;font-size:13px">${msg}</div>`; };
+  try {
+    const r = await storageFetch(`/object/sign/documentos/${d.storage_path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: 600 }) });
+    const data = await r.json();
+    if (!data.signedURL) throw new Error('sem link');
+    const resposta = await fetch(SB_URL + '/storage/v1' + data.signedURL);
+    if (!resposta.ok) throw new Error('não baixou');
+    const tipo = tipoDeVisualizacao(d.nome_arquivo);
+    const blob = new Blob([await resposta.arrayBuffer()], { type: tipo.mime });
+    if (_verDoc !== atual) return; // ela fechou ou passou para outro arquivo enquanto carregava
+    atual.url = URL.createObjectURL(blob);
+    if (tipo.modo === 'pdf') {
+      area.innerHTML = `<iframe src="${atual.url}#navpanes=0&view=FitH" title="Documento" style="flex:1;width:100%;border:0"></iframe>`;
+    } else if (tipo.modo === 'imagem') {
+      area.innerHTML = `<img src="${atual.url}" alt="Documento" style="max-width:100%;margin:auto">`;
+    } else if (tipo.modo === 'texto' || tipo.modo === 'word') {
+      const texto = tipo.modo === 'word' ? await textoDoWord(blob) : (await blob.text()).slice(0, 200000);
+      if (_verDoc !== atual) return;
+      area.innerHTML = `${tipo.modo === 'word' ? '<div style="padding:8px 16px;font-size:11px;color:#92400E;background:#FEF3C7">Documento do Word: aqui aparece só o texto, para conferência. A formatação você vê baixando o arquivo.</div>' : ''}<pre style="white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:16px;font-size:13px;line-height:1.5;background:#fff;font-family:${tipo.modo === 'word' ? 'inherit' : 'monospace'}"></pre>`;
+      area.querySelector('pre').textContent = texto;
+    } else {
+      aviso('Esse tipo de arquivo não dá para mostrar aqui dentro.<br>Use o botão <strong>Baixar</strong>.');
+    }
+  } catch (e) {
+    if (_verDoc === atual) aviso('Não consegui abrir o documento agora. Feche e tente de novo.');
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if (!_verDoc) return;
+  if (e.key === 'Escape') fecharVerDocumento();
+  else if (e.key === 'ArrowLeft' && _verDoc.i > 0) visualizarDocumento(_verDoc.i - 1);
+  else if (e.key === 'ArrowRight' && _verDoc.i < window._documentosAtual.length - 1) visualizarDocumento(_verDoc.i + 1);
+});
 
 async function baixarTodosDocumentos(clienteId, pasta, subpasta, idsSelecionados) {
   const filtro = subpasta ? `&subpasta=eq.${encodeURIComponent(subpasta)}` : `&mes=eq.${mesSel}&ano=eq.${anoSel}`;

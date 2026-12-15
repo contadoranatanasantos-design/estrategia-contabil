@@ -3561,8 +3561,17 @@ async function carregarNotasParaEnvio() {
         && !docsPor[d.cliente_id].some(x => x.nome_arquivo === d.nome_arquivo)) docsPor[d.cliente_id].push(d);
     }
   }
+  // Confere NOTA POR NOTA se o PDF está na pasta (antes só se o cliente tinha algum PDF: a NF 13 podia faltar sem ninguém avisar).
+  const faltaPdf = {}, faltaIds = new Set();
+  for (const e of lista) {
+    if (!usarIds.has(e.id) || e.situacao === 'fora') continue;
+    const { mesDoc, anoDoc } = mesAnoNfse(e), nomePdf = nomePdfNfse(e);
+    if (!(Array.isArray(docs) ? docs : []).some(d => d.cliente_id === e.cliente_id && d.mes === mesDoc && d.ano === anoDoc && d.nome_arquivo === nomePdf)) {
+      (faltaPdf[e.cliente_id] = faltaPdf[e.cliente_id] || []).push(numeroNotaNfse(e)); faltaIds.add(e.id);
+    }
+  }
   const cls = (Array.isArray(clientes) ? clientes : []).filter(cl => notasPor[cl.id]).sort((a, b) => (a.razao_social || '').localeCompare(b.razao_social || ''));
-  return { clientes: cls, docsPor, notasPor, emissoes: lista, usarPor: Object.fromEntries(Object.entries(usarPor).map(([c, l]) => [c, l.map(e => e.id)])) };
+  return { clientes: cls, docsPor, notasPor, faltaPdf, faltaIds, emissoes: lista, usarPor: Object.fromEntries(Object.entries(usarPor).map(([c, l]) => [c, l.map(e => e.id)])) };
 }
 
 // Um .zip com uma pasta por empresa (PDF da nota + declaração do Simples).
@@ -3602,14 +3611,17 @@ async function baixarNotasMesZip(btn, quais) {
         } catch (x) { falhas++; }
       }
     }
-    if (!arquivos) { toast('Nenhuma nota encontrada na pasta. Clique antes em "Completar pasta".', 'error'); return; }
+    const faltas = clientes.flatMap(cl => ((dados.faltaPdf || {})[cl.id] || []).map(n => `NF ${n} (${empresaCurtaNf(cl)})`));
+    const avisoFaltas = () => { if (faltas.length) alert(`ATENÇÃO: o PDF destas notas NÃO veio no download:\n\n${faltas.join('\n')}\n\nEm Notas Fiscais, clique em "PDF da nota" (ou "Completar pasta") nelas e baixe de novo. Elas continuam marcadas como "falta entregar".`); };
+    if (!arquivos) { toast('Nenhuma nota encontrada na pasta. Clique antes em "Completar pasta".', 'error'); avisoFaltas(); return; }
     if (umSo) {
       for (const f of soltos) {
         const u = URL.createObjectURL(f.blob), el = document.createElement('a');
         el.href = u; el.download = f.nome; document.body.appendChild(el); el.click(); el.remove();
         setTimeout(() => URL.revokeObjectURL(u), 10000);
       }
-      toast(`Baixados para Downloads: ${soltos.map(f => f.nome).join(' e ')}.`, falhas ? 'error' : 'success');
+      toast(`Baixados para Downloads: ${soltos.map(f => f.nome).join(' e ')}.`, falhas || faltas.length ? 'error' : 'success');
+      avisoFaltas();
       return;
     }
     if (btn) btn.innerHTML = '<i class="ti ti-loader"></i> Compactando...';
@@ -3621,7 +3633,9 @@ async function baixarNotasMesZip(btn, quais) {
     const avisos = [];
     if (semPdf.length) avisos.push(`sem PDF na pasta: ${semPdf.slice(0, 5).join(', ')}${semPdf.length > 5 ? '...' : ''} (clique em Completar pasta)`);
     if (falhas) avisos.push(`${falhas} arquivo(s) não baixaram`);
+    if (faltas.length) avisos.push(`FALTA o PDF de ${faltas.slice(0, 5).join(', ')}${faltas.length > 5 ? '...' : ''}`);
     toast(`Baixado: ${clientes.length - semPdf.length} empresa(s), cada uma na sua pasta.${avisos.length ? ' Atenção: ' + avisos.join('; ') : ''}`, avisos.length ? 'error' : 'success');
+    avisoFaltas();
   } catch (x) { toast('Não consegui baixar: ' + x.message, 'error'); }
   finally { if (btn) { btn.disabled = false; btn.innerHTML = original; } }
 }
@@ -3651,7 +3665,7 @@ function mensagemWhatsNf(cl) {
 }
 function marcarEnviadaNf(clienteId, sim) {
   const f = window._filaNf, set = notasEntreguesNf();
-  for (const id of (f.usarPor || {})[clienteId] || []) { if (sim) set.add(id); else set.delete(id); }
+  for (const id of (f.usarPor || {})[clienteId] || []) { if (sim) { if (!(f.faltaIds || new Set()).has(id)) set.add(id); } else set.delete(id); }
   gravarEntreguesNf(set, f.emissoes);
   f.enviados = clientesEntreguesNf(f.emissoes, set);
 }
@@ -3666,7 +3680,9 @@ function renderFilaNotasWhats() {
   const f = window._filaNf, cls = f.clientes;
   const lista = filtradosNf();
   const tel = cl => (cl.telefone || '').replace(/\D/g, '');
-  const temPdf = cl => (f.docsPor[cl.id] || []).some(d => /\.pdf$/i.test(d.nome_arquivo));
+  const temAlgumPdf = cl => (f.docsPor[cl.id] || []).some(d => /\.pdf$/i.test(d.nome_arquivo));
+  const faltaDe = cl => (f.faltaPdf || {})[cl.id] || [];
+  const temPdf = cl => temAlgumPdf(cl) && !faltaDe(cl).length; // só "pronto" se TODAS as notas a enviar têm PDF
   const proximo = cls.find(cl => !f.enviados.has(cl.id) && tel(cl) && temPdf(cl));
   const feitos = cls.filter(cl => f.enviados.has(cl.id)).length;
   document.getElementById('fila-nf').innerHTML = `
@@ -3689,11 +3705,12 @@ function renderFilaNotasWhats() {
       const feito = f.enviados.has(cl.id);
       const tem = (f.docsPor[cl.id] || []).map(d => /\.pdf$/i.test(d.nome_arquivo) ? 'PDF' : 'declaração').join(' + ') || 'nada na pasta';
       const sit = feito ? '<span class="badge badge-success">enviado</span>'
+        : faltaDe(cl).length ? `<span style="color:var(--danger)">falta o PDF da NF ${escaparTexto(faltaDe(cl).join(', '))} (em Notas Fiscais, clique em PDF da nota)</span>`
         : !temPdf(cl) ? '<span style="color:var(--danger)">sem PDF na pasta (clique em Completar pasta)</span>'
         : tel(cl) ? '<span style="color:#9CA3AF">na fila</span>' : '<span style="color:var(--danger)">sem telefone</span>';
       return `<tr><td style="${feito ? 'color:#9CA3AF' : ''}">${escaparTexto(cl.razao_social)}<div style="font-size:11px;color:#9CA3AF">${(f.notasPor[cl.id] || []).length ? 'NF ' + escaparTexto(f.notasPor[cl.id].join(', ')) : 'emitida fora do sistema'} · ${tem}</div></td>
         <td style="font-size:12px">${sit}</td>
-        <td style="text-align:right;white-space:nowrap">${temPdf(cl) ? `<button class="btn btn-sm" title="Baixar só a nota e a declaração deste cliente (para mandar por e-mail, por exemplo)" onclick="baixarNotasMesZip(this, '${cl.id}')"><i class="ti ti-download"></i></button>` : ''}
+        <td style="text-align:right;white-space:nowrap">${temAlgumPdf(cl) ? `<button class="btn btn-sm" title="Baixar só a nota e a declaração deste cliente (para mandar por e-mail, por exemplo)" onclick="baixarNotasMesZip(this, '${cl.id}')"><i class="ti ti-download"></i></button>` : ''}
           ${feito && tel(cl) ? `<button class="btn btn-sm" onclick="abrirWhatsNotaNf('${cl.id}')">abrir de novo</button>` : ''}
           ${feito ? `<button class="btn btn-sm" title="Voltar para a fila" onclick="marcarEnviadaNf('${cl.id}', false);renderFilaNotasWhats()"><i class="ti ti-arrow-back-up"></i></button>` : ''}</td></tr>`;
     }).join('')}</tbody></table></div>
@@ -3703,6 +3720,8 @@ function renderFilaNotasWhats() {
 function abrirWhatsNotaNf(clienteId) {
   const f = window._filaNf, cl = f.clientes.find(c => c.id === clienteId);
   if (!cl) return;
+  const falta = (f.faltaPdf || {})[cl.id] || [];
+  if (falta.length) { toast(`Falta o PDF da NF ${falta.join(', ')} de ${empresaCurtaNf(cl)}. Gere o PDF em Notas Fiscais antes de enviar.`, 'error'); return; }
   whatsGuias(cl.telefone, mensagemWhatsNf(cl));
   marcarEnviadaNf(cl.id, true);
   renderFilaNotasWhats();

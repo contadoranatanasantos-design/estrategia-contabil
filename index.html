@@ -7881,11 +7881,12 @@ function abrirLancarValorPrint(clienteId) {
   const { perfilPor, tomadores } = window._nfse;
   const perfil = perfilPor[clienteId] || {};
   const tomId = perfil.tomador_padrao_id || '';
-  window._lancarValor = { clienteId, descManual: false };
+  window._lancarValor = { clienteId, descManual: false, lancadas: [] };
   if (!document.getElementById('ov-lancar-valor')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-lancar-valor" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:560px;max-height:92vh;overflow-y:auto" id="lancar-valor"></div></div>`);
   document.getElementById('lancar-valor').innerHTML = `
     <div class="modal-title">Lançar valor — ${escaparTexto(cl.razao_social)}</div>
-    <div class="modal-sub">Para quem manda o valor por fora (e-mail, calculadora...). A nota vai para a tela <strong>Notas Fiscais</strong>; emitir continua sendo com você.</div>
+    <div class="modal-sub">Para quem manda o valor por fora (e-mail, calculadora...). A nota vai para a tela <strong>Notas Fiscais</strong>; emitir continua sendo com você.<br>Precisa de várias notas deste cliente? Use <strong>Salvar e lançar outra</strong>: a janela continua aberta e nada é emitido por enquanto.</div>
+    <div id="lv-lancadas"></div>
     ${perfil.conferido_em ? '' : '<div style="background:#FEF3C7;color:#92400E;border-radius:8px;padding:8px 12px;font-size:12.5px;margin-bottom:10px"><i class="ti ti-alert-triangle"></i> O <strong>perfil da nota</strong> deste cliente ainda não foi conferido (Notas Fiscais → Perfis). O valor fica guardado e a nota aparece depois que você conferir o perfil.</div>'}
     <div class="field"><label>Valor da nota (R$)</label><input id="lv-valor" inputmode="decimal" placeholder="0,00" style="font-size:18px;font-weight:600" oninput="atualizarDescLancarValor()"></div>
     <div class="field"><label>Tomador (quem paga a comissão)</label>
@@ -7901,7 +7902,8 @@ function abrirLancarValorPrint(clienteId) {
       <input type="checkbox" id="lv-portal" style="margin-top:2px" onchange="document.getElementById('lv-salvar-txt').textContent=this.checked?'Salvar como emitida fora do sistema':'Salvar e conferir'">
       <span><strong>Já emiti esta nota fora do sistema</strong> (à mão no Portal Nacional, GISS Online ou outro site da prefeitura: cliente sem certificado, certificado vencido...). O sistema só registra: a nota fica <em>Emitida fora do sistema</em> e nunca é emitida de novo. Depois importe o PDF na pasta de notas dele.</span></label>
     <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
-      <button class="btn" onclick="document.getElementById('ov-lancar-valor').classList.remove('show')">Cancelar</button>
+      <button class="btn" onclick="document.getElementById('ov-lancar-valor').classList.remove('show')">Fechar</button>
+      <button class="btn" id="lv-salvar-outra" onclick="salvarLancarValorPrint(true)" title="Guarda esta nota e deixa a janela aberta para lançar a próxima"><i class="ti ti-plus"></i> Salvar e lançar outra</button>
       <button class="btn btn-success" id="lv-salvar" onclick="salvarLancarValorPrint()"><i class="ti ti-circle-check"></i> <span id="lv-salvar-txt">Salvar e conferir</span></button>
     </div>`;
   document.getElementById('ov-lancar-valor').classList.add('show');
@@ -7924,7 +7926,18 @@ function atualizarDescLancarValor(trocouTomador) {
   st.descManual = false;
 }
 
-async function salvarLancarValorPrint() {
+// Mostra, dentro da janela, as notas já guardadas nesta rodada (para ela conferir sem sair).
+function mostrarLancadasLancarValor() {
+  const st = window._lancarValor, box = document.getElementById('lv-lancadas');
+  if (!st || !box) return;
+  if (!st.lancadas.length) { box.innerHTML = ''; return; }
+  const total = st.lancadas.reduce((s, x) => s + x.valor, 0);
+  box.innerHTML = `<div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:8px;padding:8px 12px;font-size:12.5px;margin-bottom:10px">
+    <div style="font-weight:600;color:#065F46;margin-bottom:3px"><i class="ti ti-circle-check"></i> Guardadas agora: ${st.lancadas.length} nota(s) · R$ ${valorNF(total)}</div>
+    ${st.lancadas.map((x, i) => `<div>${i + 1}. R$ ${valorNF(x.valor)} — ${escaparTexto(x.tomador)}</div>`).join('')}</div>`;
+}
+
+async function salvarLancarValorPrint(outra) {
   const st = window._lancarValor, p = window._prints;
   const cl = p.lista.find(c => c.id === st.clienteId);
   const valor = valorLancarValor();
@@ -7935,8 +7948,9 @@ async function salvarLancarValorPrint() {
   if (!tomadorId) { toast('Escolha o tomador.', 'error'); return; }
   if (!descricao) { toast('Escreva a descrição do serviço.', 'error'); return; }
   const portal = document.getElementById('lv-portal').checked;
-  if (!confirm(`${portal ? 'Registrar como JÁ EMITIDA fora do sistema' : 'Confere'}?\n\n${cl.razao_social}\nValor: R$ ${valorNF(valor)}\n\n${descricao}`)) return;
-  const btn = document.getElementById('lv-salvar'); btn.disabled = true;
+  // No modo "lançar outra" não pergunta a cada nota: a lista verde da janela mostra o que foi guardado e nada é emitido aqui.
+  if (!outra && !confirm(`${portal ? 'Registrar como JÁ EMITIDA fora do sistema' : 'Confere'}?\n\n${cl.razao_social}\nValor: R$ ${valorNF(valor)}\n\n${descricao}`)) return;
+  const btn = document.getElementById('lv-salvar'), btnOutra = document.getElementById('lv-salvar-outra'); btn.disabled = true; btnOutra.disabled = true;
   try {
     // 1) O que o cliente mandou fica guardado junto (opcional).
     let storage_path = null, nome_arquivo = null;
@@ -7971,10 +7985,24 @@ async function salvarLancarValorPrint() {
     } else {
       toast('Valor guardado. Confira o perfil da nota deste cliente (Notas Fiscais → Perfis) e ajuste a descrição lá antes de emitir.', 'success');
     }
-    document.getElementById('ov-lancar-valor').classList.remove('show');
+    const tomSalvo = window._nfse.tomadores.find(t => t.id === tomadorId) || {};
+    st.lancadas.push({ valor, tomador: `${tomSalvo.nome || ''} (${nfCnpj(tomSalvo.cnpj)})` });
+    if (outra) {
+      // Deixa a janela pronta para a próxima: valor vazio, mesmo tomador (a lista permite trocar), sem anexo.
+      mostrarLancadasLancarValor();
+      document.getElementById('lv-valor').value = '';
+      document.getElementById('lv-arquivo').value = '';
+      const busca = document.getElementById('lv-tomador-busca'); if (busca) busca.value = '';
+      filtrarTomadores('lv-tomador', '');
+      st.descManual = false;
+      atualizarDescLancarValor(true);
+      document.getElementById('lv-valor').focus();
+    } else {
+      document.getElementById('ov-lancar-valor').classList.remove('show');
+    }
     renderPrints();
   } catch (x) { toast('Não consegui: ' + x.message, 'error'); }
-  finally { btn.disabled = false; }
+  finally { btn.disabled = false; btnOutra.disabled = false; }
 }
 
 function irConferirPrint(envId) {
@@ -9667,11 +9695,14 @@ function renderListaFluxo() {
       acoes = btn('<i class="ti ti-eye-check"></i> Conferir', `abrirConferenciaFluxo('${cl.id}')`, 'btn-success') + fluxoBtnFora(cl);
     } else if (id === 'emitir') {
       const abertas = notas.filter(n => !['emitida', 'fora'].includes(n.situacao));
+      // Cliente com várias notas (ex.: representante com 5 ou 6 no mês): cada linha mostra valor + tomador + CNPJ e tem o seu próprio botão.
+      const tomDe = n => { const t = N.tomadores.find(x => x.id === n.tomador_id); return t ? `${escaparTexto(String(t.nome).slice(0, 40))} · ${escaparTexto(nfCnpj(t.cnpj))}` : 'sem tomador'; };
       det = abertas.map(n => n.situacao === 'erro'
-        ? `<span style="color:var(--danger)"><i class="ti ti-alert-triangle"></i> erro: ${escaparTexto(String(n.erro || '').slice(0, 160))}</span>`
-        : n.situacao === 'enviando' ? 'enviando...' : `conferida · R$ ${valorNF(n.valor)}`).join('<br>');
+        ? `<span style="color:var(--danger)"><i class="ti ti-alert-triangle"></i> erro: ${escaparTexto(String(n.erro || '').slice(0, 160))}</span> · R$ ${valorNF(n.valor)} · ${tomDe(n)}`
+        : n.situacao === 'enviando' ? 'enviando...' : `conferida · R$ ${valorNF(n.valor)} · ${tomDe(n)}`).join('<br>');
       const n1 = abertas.find(n => ['conferida', 'erro'].includes(n.situacao));
-      acoes = (n1 && nfseCert(cl.id) === 'ok' ? btn(`<i class="ti ti-send"></i> ${n1.situacao === 'erro' ? 'Emitir de novo' : 'Emitir'}`, `fluxoEmitirUma('${n1.id}')`, 'btn-success') : '')
+      const emitiveis = abertas.filter(n => ['conferida', 'erro'].includes(n.situacao));
+      acoes = (nfseCert(cl.id) === 'ok' ? emitiveis.map(n => btn(`<i class="ti ti-send"></i> ${n.situacao === 'erro' ? 'Emitir de novo' : 'Emitir'}${emitiveis.length > 1 ? ' R$ ' + valorNF(n.valor) : ''}`, `fluxoEmitirUma('${n.id}')`, 'btn-success')).join('') : '')
         + fluxoBtnFora(cl)
         + (n1 && n1.situacao === 'conferida' ? btn('<i class="ti ti-arrow-back-up"></i>', `fluxoDesconferir('${n1.id}')`, '', 'Desfazer a conferência (volta para Conferir)') : '');
     } else if (id === 'entregar') {
@@ -9736,8 +9767,13 @@ async function fluxoDesconferir(notaId) {
   if (await atualizarNotaNfse(notaId, { situacao: 'preparada', conferida_em: null })) renderFluxoNotas();
 }
 async function fluxoEmitirUma(notaId) {
-  const r = await emitirNotaNfse(notaId);
-  if (r && r.ok !== undefined) await pagFluxoNotas();
+  // Cliente com várias notas: uma de cada vez (a numeração das notas do cliente é em sequência).
+  if (window._emitindoUma) { toast('Espere a nota anterior terminar de emitir.', 'error'); return; }
+  window._emitindoUma = true;
+  try {
+    const r = await emitirNotaNfse(notaId);
+    if (r && r.ok !== undefined) await pagFluxoNotas();
+  } finally { window._emitindoUma = false; }
 }
 async function fluxoEmitirTodas() {
   await emitirLoteNfse();

@@ -9727,12 +9727,13 @@ function renderListaFluxo() {
     } else if (id === 'entregar') {
       const ent = notasEntreguesNf();
       det = notas.map(n => (n.numero_nfse ? `NF ${escaparTexto(String(n.numero_nfse).replace(/^0+/, ''))}` : 'nota emitida') + (ent.has(n.id) ? ' <span style="color:#059669">(já entregue)</span>' : ' <span style="color:#B45309;font-weight:600">(falta entregar)</span>')).join(', ') + (notas.some(n => n.situacao === 'fora') ? ' · <span style="color:#6B7280">fora do sistema</span>' : '');
-      acoes = btn('<i class="ti ti-check"></i> Já entreguei', `fluxoEntregue('${cl.id}', true)`, '', 'Marque se mandou por e-mail ou outro caminho')
+      acoes = btn('<i class="ti ti-download"></i>', `fluxoBaixarCliente('${cl.id}', this)`, '', 'Baixar de novo o PDF e a declaração deste cliente (avisa se faltar o PDF de alguma nota)')
+        + btn('<i class="ti ti-check"></i> Já entreguei', `fluxoEntregue('${cl.id}', true)`, '', 'Marque se mandou por e-mail ou outro caminho')
         + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
     } else {
       const sem = !envs.length;
       det = sem ? '<span style="color:#6B7280">sem nota neste mês</span>' : notas.map(n => n.numero_nfse ? `NF ${escaparTexto(String(n.numero_nfse).replace(/^0+/, ''))}` : 'nota').join(', ') + ' · entregue';
-      acoes = sem ? btn('<i class="ti ti-arrow-back-up"></i> Voltar', `fluxoSemNota('${cl.id}', false)`) : btn('<i class="ti ti-arrow-back-up"></i>', `fluxoEntregue('${cl.id}', false)`, '', notas.length > 1 ? 'Desmarcar a última nota entregue (volta para Entregar)' : 'Desmarcar entregue') + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
+      acoes = sem ? btn('<i class="ti ti-arrow-back-up"></i> Voltar', `fluxoSemNota('${cl.id}', false)`) : btn('<i class="ti ti-download"></i>', `fluxoBaixarCliente('${cl.id}', this)`, '', 'Baixar de novo o PDF e a declaração das notas deste cliente (avisa se faltar o PDF de alguma nota)') + btn('<i class="ti ti-arrow-back-up"></i>', `fluxoEntregue('${cl.id}', false)`, '', notas.length > 1 ? 'Desmarcar a última nota entregue (volta para Entregar)' : 'Desmarcar entregue') + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
     }
     return `<tr>
       <td style="min-width:220px"><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>
@@ -9781,6 +9782,14 @@ function fluxoEntregue(clienteId, sim) {
   if (!ns.length) { const s = entreguesFluxo(); if (sim) s.add(clienteId); else s.delete(clienteId); localStorage.setItem(chaveEnviadasNf(), JSON.stringify([...s])); }
   else gravarEntreguesNf(set, window._nfse.emissoes);
   renderFluxoNotas();
+}
+// Baixa (de novo) as notas de UM cliente, mesmo as já entregues; carrega os dados na hora e avisa se faltar o PDF de alguma nota.
+async function fluxoBaixarCliente(clienteId, btn) {
+  try {
+    const d = await carregarNotasParaEnvio();
+    window._filaNf = { ...d, enviados: clientesEntreguesNf(d.emissoes) };
+  } catch (x) { toast('Não consegui buscar as notas: ' + x.message, 'error'); return; }
+  await baixarNotasMesZip(btn, clienteId);
 }
 async function fluxoDesconferir(notaId) {
   if (await atualizarNotaNfse(notaId, { situacao: 'preparada', conferida_em: null })) renderFluxoNotas();

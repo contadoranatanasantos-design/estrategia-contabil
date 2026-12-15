@@ -2185,7 +2185,9 @@ async function abrirFazerJuntos(obId, obNome) {
     etapas: listaEtapas.map(e => ({ nome: e.nome, ...estado(v.cliente_id, e.id) })) }));
   window._fj = { obId, obNome, linhas, etapas: listaEtapas, feitoSet, naSet };
   const rot = { feito: 'feito', voce: 'PRECISA DE VOCÊ', analise: 'SUA ANÁLISE', aberto: 'aberto', na: 'não se aplica' };
-  const texto = `FECHAMENTO FISCAL — tarefa "${obNome}" de ${meses[mesSel]}/${anoSel} no sistema.\nEstou disponível agora para fazermos juntos. Abaixo está o quadro de cada empresa.\n\n`
+  // A tarefa é executada no mês da tela (ex.: dezembro) e trata dos XMLs do mês ANTERIOR (novembro = competência).
+  const comp = mesSel === 0 ? `${meses[11]}/${anoSel - 1}` : `${meses[mesSel - 1]}/${anoSel}`;
+  const texto = `FECHAMENTO FISCAL — tarefa "${obNome}" de ${meses[mesSel]}/${anoSel} no sistema (competência dos XMLs: ${comp}).\nEstou disponível agora para fazermos juntos. Abaixo está o quadro de cada empresa.\n\n`
     + linhas.map(l => `- ${l.nome} | ${l.seg} | notas: ${l.tipos.join(', ') || 'não informado'} | origem: ${l.origem} | logar junto: ${l.login ? 'SIM' : 'não'} | ${l.etapas.map(e => `${e.nome}: ${rot[e.s]}${e.motivo ? ' (' + e.motivo + ')' : ''}`).join('; ')}${l.obs ? ' | obs: ' + l.obs : ''}`).join('\n')
     + `\n\nQuando terminar, me devolva o resultado no formato RESULTADO-XML para eu colar no sistema.`;
   window._fj.texto = texto;
@@ -2194,7 +2196,7 @@ async function abrirFazerJuntos(obId, obNome) {
   const logar = linhas.filter(l => l.login);
   box.innerHTML = `
     <div class="modal-title">Fazer juntos — ${escaparTexto(obNome)}</div>
-    <div class="modal-sub">${meses[mesSel]} ${anoSel}. <strong>Verde</strong> = o Claude já fez · <strong>Vermelho</strong> = só você pode fazer (login, relatório de cartão) · <strong>Amarelo</strong> = para a sua análise.</div>
+    <div class="modal-sub">Tarefa de ${meses[mesSel]} ${anoSel} (XMLs de <strong>${comp}</strong>). <strong>Verde</strong> = o Claude já fez · <strong>Vermelho</strong> = só você pode fazer (login, relatório de cartão) · <strong>Amarelo</strong> = para a sua análise.</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
       <span class="badge badge-success">🟢 ${cont.feito} feitas</span><span class="badge badge-danger">🔴 ${cont.voce} precisam de você</span>
       <span class="badge badge-warning">🟡 ${cont.analise} para sua análise</span><span class="badge">${cont.aberto} ainda abertas</span></div>
@@ -9154,10 +9156,8 @@ async function posEmissaoNfse(e, r, silencioso) {
       await guardarPdfNfse({ ...e, numero_nfse: r.numero || e.numero_nfse }, pdf);
     } catch (x) { avisos.push('o PDF não foi para a pasta (use o botão "PDF da nota")'); }
   } else avisos.push('o PDF não foi gerado (' + (motivoPdf || 'erro desconhecido') + ')');
-  // 1b) XML na mesma pasta (para importar no Domínio)
-  try {
-    await guardarXmlNfse({ ...e, numero_nfse: r.numero || e.numero_nfse });
-  } catch (x) { avisos.push(x.message === 'sem XML' ? 'o XML da nota não ficou guardado no sistema' : 'o XML não foi para a pasta'); }
+  // 1b) XML: desde 15/12/2026 NÃO vai mais como arquivo para a pasta do sistema (regra: XML só no Drive).
+  // Ele continua guardado como texto no banco (coluna xml_nfse, usada para montar o PDF) e sai pelo botão "Baixar XMLs do mês".
   // 2) Número e valor na tarefa de emissão de nota
   try {
     const tarefas = await api('obrigacoes?precisa_nf=eq.true&select=id,prazo_final&order=prazo');
@@ -9185,6 +9185,41 @@ async function posEmissaoNfse(e, r, silencioso) {
   if (e.envio_print_id) await api(`envios_print?id=eq.${e.envio_print_id}`, 'PATCH', { status: 'emitida' });
   if (!silencioso) toast(`Nota nº ${numero} emitida${avisos.length ? ' — atenção: ' + avisos.join('; ') : ' e guardada na pasta'}.`, avisos.length ? 'error' : 'success');
   return avisos;
+}
+
+// Regra de 15/12/2026: XML não fica como arquivo no sistema, só no Drive. Este botão tira do banco os XMLs das notas de
+// serviço do mês (emitidas pelo sistema + emitidas pelo cliente e baixadas do Portal Nacional, sem canceladas) num .zip,
+// uma pasta por empresa, para salvar em EMPRESAS\<cliente>\FATURAMENTO - XML\ano\MM.ano e importar no Domínio.
+async function baixarXmlsDoMes(btn) {
+  const original = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader"></i> Juntando os XMLs...'; }
+  try {
+    const fimMes = mesSel === 11 ? pdComp(0, anoSel + 1) : pdComp(mesSel + 1, anoSel);
+    const [emitidas, baixadas] = await Promise.all([
+      api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&situacao=eq.emitida&xml_nfse=not.is.null&select=cliente_id,numero_nfse,xml_nfse&order=numero_nfse`),
+      api(`nfse_baixadas?papel=eq.emitida&situacao=eq.normal&xml_nfse=not.is.null&emitida_em=gte.${encodeURIComponent(pdComp(mesSel, anoSel) + 'T00:00:00-03:00')}&emitida_em=lt.${encodeURIComponent(fimMes + 'T00:00:00-03:00')}&select=cliente_id,numero_nfse,xml_nfse&order=numero_nfse`)]);
+    const lista = [...(Array.isArray(emitidas) ? emitidas : []), ...(Array.isArray(baixadas) ? baixadas : [])];
+    if (!lista.length) { toast('Não há XML de nota de serviço neste mês.', 'error'); return; }
+    const clientes = window._nfse.todosClientes || [], zip = new JSZip(), vistos = new Set(), porEmpresa = {};
+    let falhas = 0;
+    for (const n of lista) {
+      const cl = clientes.find(c => c.id === n.cliente_id) || {};
+      const pasta = sanitizarPastaBackup(empresaCurtaNf(cl) || 'sem nome');
+      const arq = `${pasta}/${nomeXmlNfse(n)}`;
+      if (vistos.has(arq)) continue;
+      vistos.add(arq);
+      if (!n.xml_nfse) { falhas++; continue; }
+      zip.file(arq, n.xml_nfse);
+      porEmpresa[pasta] = (porEmpresa[pasta] || 0) + 1;
+    }
+    const blob = await zip.generateAsync({ type: 'blob' });
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = `XMLs-notas-de-servico-${meses[mesSel]}-${anoSel}.zip`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    alert(`Baixado: ${vistos.size - falhas} XML(s) de ${Object.keys(porEmpresa).length} empresa(s).\n\nExtraia o .zip e salve cada pasta no Drive, em EMPRESAS > (empresa) > FATURAMENTO - XML > ${anoSel} > ${String(mesSel + 1).padStart(2, '0')}.${anoSel}.\n\nOs XMLs de comércio (NF-e e NFC-e) não passam por aqui: eles já vêm direto para o Drive.${falhas ? `\n\nAtenção: ${falhas} nota(s) sem XML guardado.` : ''}`);
+  } catch (x) { toast('Não consegui juntar os XMLs: ' + x.message, 'error'); }
+  finally { if (btn) { btn.disabled = false; btn.innerHTML = original; } }
 }
 
 // Completa a pasta de TODAS as notas emitidas do mês (PDF, valor na tarefa, declaração). Não duplica nada.
@@ -9757,6 +9792,7 @@ async function pagFluxoNotas() {
       <div class="page-header-title">Notas do mês — ${meses[mesSel]} ${anoSel}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-navy" onclick="gerenciarEmpresasNotas()" title="Incluir ou tirar empresas da tarefa EMISSÃO DE NOTA FISCAL"><i class="ti ti-building"></i> Gerenciar empresas</button>
+        <button class="btn" onclick="baixarXmlsDoMes(this)" title="Junta os XMLs das notas de serviço do mês (emitidas pelo sistema e baixadas do Portal Nacional), uma pasta por empresa, para você salvar no Drive e importar no Domínio"><i class="ti ti-file-zip"></i> Baixar XMLs do mês</button>
         <button class="btn" onclick="abrirRelatorioNotas()"><i class="ti ti-report-analytics"></i> Relatório</button>
         <button class="btn" onclick="abrirConfigFluxo()" title="Mensagens, perfis, tomadores e modelos (coisas que se mexe de vez em quando)"><i class="ti ti-settings"></i> Configurar</button>
         <select onchange="mesSel=parseInt(this.value);pagFluxoNotas()" style="height:36px;padding:0 10px;border-radius:8px;border:1px solid #E5E7EB;font-size:13px">
@@ -10201,7 +10237,7 @@ function renderBuscaPortal() {
         <td style="text-align:right;white-space:nowrap"><div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
           ${btn('<i class="ti ti-cloud-download"></i> Buscar', `buscarPortalCliente('${c.cliente_id}')`, '', 'Busca na Receita as notas novas deste cliente')}
           ${btn('<i class="ti ti-report"></i> Relatório', `relatorioPortal('${c.cliente_id}')`, '', 'Todas as notas do mês, com as canceladas e as recebidas')}
-          ${r.faltaPasta.length ? btn(`<i class="ti ti-folder-down"></i> Guardar ${r.faltaPasta.length} na pasta`, `guardarPortalCliente('${c.cliente_id}')`, 'btn-success', 'PDF e XML na pasta de notas do mês e número/valor na tarefa EMISSÃO DE NOTA FISCAL') : (r.validas.length ? '<span class="badge badge-success" style="align-self:center">na pasta ✓</span>' : '')}
+          ${r.faltaPasta.length ? btn(`<i class="ti ti-folder-down"></i> Guardar ${r.faltaPasta.length} na pasta`, `guardarPortalCliente('${c.cliente_id}')`, 'btn-success', 'PDF na pasta de notas do mês e número/valor na tarefa EMISSÃO DE NOTA FISCAL (o XML sai pelo botão Baixar XMLs do mês)') : (r.validas.length ? '<span class="badge badge-success" style="align-self:center">na pasta ✓</span>' : '')}
           ${btn('<i class="ti ti-x"></i>', `removerBuscaPortal('${c.cliente_id}')`, '', 'Tirar este cliente da busca (as notas já baixadas continuam guardadas)')}
         </div></td></tr>`; }).join('')}
     </tbody></table>` : '<div class="empty-state" style="padding:18px"><i class="ti ti-user-plus"></i>Nenhum cliente na busca ainda. Clique em Adicionar cliente (precisa ter certificado A1 guardado).</div>'}
@@ -10299,7 +10335,7 @@ async function guardarPortalCliente(id) {
       const b64 = await gerarDanfsePdf(xml), bin = atob(b64), bytes = new Uint8Array(bin.length);
       for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
       await subir(nomePdfNfse(e), new Blob([bytes], { type: 'application/pdf' }), 'application/pdf');
-      await subir(nomeXmlNfse(e), new Blob([xml], { type: 'text/xml' }), 'text/xml');
+      // (o XML não vai mais como arquivo para a pasta do sistema: ele fica no banco e sai pelo botão "Baixar XMLs do mês")
       if (tarefa) {
         const numero = numeroNotaNfse(e);
         const ja = await api(`demanda_notas?cliente_id=eq.${id}&obrigacao_id=eq.${tarefa.id}&mes=eq.${mes}&ano=eq.${ano}&numero_nf=eq.${encodeURIComponent(numero)}&select=id&limit=1`);
@@ -10313,7 +10349,7 @@ async function guardarPortalCliente(id) {
   if (canceladasLancadas.length) avisos.push(`atenção: ${canceladasLancadas.map(n => 'NF ' + n.numero_nfse).join(', ')} foi cancelada depois de ir para a pasta/tarefa. Tire o valor da tarefa à mão.`);
   await carregarBuscaPortal(); renderBuscaPortal();
   if (avisos.length) alert('Guardado, com atenção:\n' + avisos.join('\n'));
-  else toast('PDF e XML na pasta e valores na tarefa!', 'success');
+  else toast('PDF na pasta e valores na tarefa!', 'success');
 }
 
 // Relatório do mês de UM cliente: todas as notas (emitidas, canceladas e recebidas).

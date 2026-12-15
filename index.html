@@ -3537,6 +3537,13 @@ function linkGuias(token) {
 }
 const chaveVencGuias = () => `venc_guias_${anoSel}_${mesSel}`;
 
+// Arquivos que NÃO vão no link do cliente (15/12/2026): a declaração e o recibo do PGDAS-D só confundem o cliente,
+// que só precisa das guias para pagar. Vale pelo NOME do arquivo (sem acento, sem maiúscula). Ela pode mudar a lista na janela.
+const OCULTAR_GUIAS_PADRAO = 'declara, recibo';
+const semAcentoGuias = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const termosOcultarGuias = () => semAcentoGuias(localStorage.getItem('guias_ocultar') ?? OCULTAR_GUIAS_PADRAO).split(/[,;]/).map(x => x.trim()).filter(Boolean);
+const guiaOculta = nome => { const n = semAcentoGuias(nome); return termosOcultarGuias().some(t => n.includes(t)); };
+
 async function abrirFilaGuias() {
   if (!document.getElementById('ov-fila-guias')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-fila-guias" onclick="if(event.target===this)fecharFilaGuias()"><div class="modal" style="width:680px;max-height:92vh;overflow-y:auto" id="fila-guias"></div></div>`);
   document.getElementById('ov-fila-guias').classList.add('show');
@@ -3545,19 +3552,23 @@ async function abrirFilaGuias() {
     api('clientes?select=id,razao_social,telefone'),
     api(`documentos?tipo=eq.guias&mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id,nome_arquivo,storage_path&order=nome_arquivo`),
     api(`envios_guias?mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id`),
-    api(`pacotes_guias?mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id,token,teste,aberto_em,expira_em,vencimento,created_at&order=created_at.desc`)
+    api(`pacotes_guias?mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id,token,teste,aberto_em,expira_em,vencimento,created_at,arquivos&order=created_at.desc`)
   ]);
   if (!Array.isArray(pacotes)) {
     document.getElementById('fila-guias').innerHTML = `<div class="modal-title">Falta um passo</div><div class="modal-sub">Para usar o envio por link, rode uma vez o SQL <strong>adicionar_link_guias.sql</strong> no Supabase (e publique o <strong>guias.html</strong> no GitHub).</div><div style="display:flex;justify-content:flex-end"><button class="btn" onclick="fecharFilaGuias()">Fechar</button></div>`;
     return;
   }
-  const docsPor = {};
-  (Array.isArray(docs) ? docs : []).forEach(d => (docsPor[d.cliente_id] = docsPor[d.cliente_id] || []).push(d));
+  const docsPor = {}, ocultosPor = {};
+  (Array.isArray(docs) ? docs : []).forEach(d => {
+    if (guiaOculta(d.nome_arquivo)) { (ocultosPor[d.cliente_id] = ocultosPor[d.cliente_id] || []).push(d); return; }
+    (docsPor[d.cliente_id] = docsPor[d.cliente_id] || []).push(d);
+  });
   const pacotePor = {};
   pacotes.filter(x => !x.teste).forEach(x => { if (!pacotePor[x.cliente_id]) pacotePor[x.cliente_id] = x; });
   window._filaGuias = {
     clientes: (Array.isArray(clientes) ? clientes : []).filter(cl => docsPor[cl.id]).sort((a, b) => (a.razao_social || '').localeCompare(b.razao_social || '')),
-    docsPor, pacotePor, enviados: new Set((Array.isArray(envios) ? envios : []).map(e => e.cliente_id)), pronto: null, teste: null, falhou: {}
+    todosNomes: Object.fromEntries((Array.isArray(clientes) ? clientes : []).map(c => [c.id, c.razao_social])),
+    docsPor, ocultosPor, pacotePor, enviados: new Set((Array.isArray(envios) ? envios : []).map(e => e.cliente_id)), pronto: null, teste: null, falhou: {}
   };
   renderFilaGuias();
 }
@@ -3581,13 +3592,14 @@ async function criarPacoteGuias(cl, teste) {
   const f = window._filaGuias;
   const venc = localStorage.getItem(chaveVencGuias()) || null;
   const ja = !teste && f.pacotePor[cl.id];
-  if (ja && new Date(ja.expira_em) > new Date(Date.now() + 3 * 24 * 3600 * 1000) && (ja.vencimento || null) === venc) return linkGuias(ja.token);
+  // Só reaproveita o link antigo se ele não leva arquivo que agora fica de fora (ex.: declaração/recibo)
+  if (ja && new Date(ja.expira_em) > new Date(Date.now() + 3 * 24 * 3600 * 1000) && (ja.vencimento || null) === venc && !(ja.arquivos || []).some(a => guiaOculta(a.nome))) return linkGuias(ja.token);
   const docs = f.docsPor[cl.id] || [];
   const r = await storageFetch('/object/sign/documentos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expiresIn: VALIDADE_LINK_GUIAS, paths: docs.map(d => d.storage_path) }) });
   const assinados = await r.json();
   if (!Array.isArray(assinados)) throw new Error('não consegui preparar os arquivos');
   const arquivos = docs.map(d => { const a = assinados.find(x => x.path === d.storage_path); return a && a.signedURL ? { nome: d.nome_arquivo, url: SB_URL + '/storage/v1' + a.signedURL } : null; }).filter(Boolean);
-  if (!arquivos.length) throw new Error('nenhum arquivo de guia encontrado');
+  if (!arquivos.length) throw new Error('nenhum arquivo de guia para enviar');
   const token = novoTokenEnvio();
   const expira = new Date(Date.now() + (VALIDADE_LINK_GUIAS - 3600) * 1000).toISOString();
   const res = await api('pacotes_guias', 'POST', { token, cliente_id: cl.id, mes: mesSel, ano: anoSel, vencimento: venc, arquivos, expira_em: expira, teste: !!teste });
@@ -3604,6 +3616,9 @@ function renderFilaGuias() {
   const feitos = cls.filter(cl => f.enviados.has(cl.id)).length;
   const abriram = cls.filter(cl => f.pacotePor[cl.id]?.aberto_em).length;
   const venc = localStorage.getItem(chaveVencGuias()) || '';
+  const nOcultos = Object.values(f.ocultosPor || {}).reduce((t, a) => t + a.length, 0);
+  const nomeCl = id => ((f.todosNomes || {})[id] || '').replace(/^[0-9.\-\/ ]+/, '').trim();
+  const semGuia = Object.keys(f.ocultosPor || {}).filter(id => !f.docsPor[id]).map(nomeCl).filter(Boolean);
   const fmt = d => new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   const pronto = f.pronto && proximo && f.pronto.clienteId === proximo.id ? f.pronto : null;
   document.getElementById('fila-guias').innerHTML = `
@@ -3614,6 +3629,11 @@ function renderFilaGuias() {
       <div style="font-size:12px;color:#6B7280;flex:1;min-width:200px">Na mensagem: {empresa}, {competencia}, {vencimento} e {link} são trocados sozinhos.</div>
     </div>
     <div class="field" style="margin:0 0 10px"><label>Mensagem</label><textarea rows="7" style="font-size:13px" onchange="if(this.value.includes('{link}')){localStorage.setItem('msg_link_guias', this.value)}else{alert('A mensagem precisa ter {link}, que é onde entra o link das guias.');this.value=localStorage.getItem('msg_link_guias')||MSG_LINK_GUIAS_PADRAO}">${escaparTexto(localStorage.getItem('msg_link_guias') || MSG_LINK_GUIAS_PADRAO)}</textarea></div>
+    <div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12.5px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><i class="ti ti-lock"></i> <strong>Não enviar arquivos cujo nome tenha:</strong>
+        <input value="${escaparTexto(localStorage.getItem('guias_ocultar') ?? OCULTAR_GUIAS_PADRAO)}" style="width:200px" onchange="localStorage.setItem('guias_ocultar', this.value);abrirFilaGuias()" title="Separe por vírgula. Vale para o nome do arquivo, sem diferenciar maiúscula nem acento."></div>
+      <div style="margin-top:4px;color:#92400E">${nOcultos ? `${nOcultos} arquivo(s) ficam de fora do link${semGuia.length ? `; ${semGuia.length} cliente(s) só tinham esses e não entram na fila: ${escaparTexto(semGuia.slice(0, 6).join(', '))}${semGuia.length > 6 ? '...' : ''}` : ''}.` : 'Nenhum arquivo foi deixado de fora neste mês.'}</div>
+    </div>
     <div style="background:#F8F9FB;border-radius:8px;padding:10px 12px;margin-bottom:12px">
       <div style="font-weight:600;font-size:13px;margin-bottom:6px"><i class="ti ti-flask"></i> Teste no seu WhatsApp (não conta como enviado)</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">

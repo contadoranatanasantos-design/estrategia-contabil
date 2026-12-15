@@ -7781,9 +7781,10 @@ function cartaoConferirPrint(env) {
       </div>
       <div id="conf-soma-${env.id}" style="font-size:12px;margin-top:6px">${htmlSomaConf(Number(env.comissao), Number(env.premio), Number(env.total))}</div>
       <div class="field" style="margin:10px 0 0"><label>Tomador da nota</label>
+        ${tomadorBuscaHTML('conf-tom-' + env.id)}
         <select id="conf-tom-${env.id}" style="${tomId ? '' : 'border-color:var(--warning)'}">
           ${tomId ? '' : '<option value="" selected>— escolha o tomador —</option>'}
-          ${tomadores.map(t => `<option value="${t.id}" ${t.id === tomId ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}
+          ${tomadores.map(t => optTomador(t, tomId)).join('')}
         </select></div>
       <div id="conf-trava-${env.id}" style="margin-top:12px">${htmlConfTrava(env)}</div>
     </div>
@@ -7888,9 +7889,10 @@ function abrirLancarValorPrint(clienteId) {
     ${perfil.conferido_em ? '' : '<div style="background:#FEF3C7;color:#92400E;border-radius:8px;padding:8px 12px;font-size:12.5px;margin-bottom:10px"><i class="ti ti-alert-triangle"></i> O <strong>perfil da nota</strong> deste cliente ainda não foi conferido (Notas Fiscais → Perfis). O valor fica guardado e a nota aparece depois que você conferir o perfil.</div>'}
     <div class="field"><label>Valor da nota (R$)</label><input id="lv-valor" inputmode="decimal" placeholder="0,00" style="font-size:18px;font-weight:600" oninput="atualizarDescLancarValor()"></div>
     <div class="field"><label>Tomador (quem paga a comissão)</label>
+      ${tomadorBuscaHTML('lv-tomador')}
       <select id="lv-tomador" onchange="atualizarDescLancarValor(true)">
         ${tomId ? '' : '<option value="">— escolha o tomador —</option>'}
-        ${tomadores.map(t => `<option value="${t.id}" ${t.id === tomId ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}
+        ${tomadores.map(t => optTomador(t, tomId)).join('')}
       </select>
       <div style="font-size:11px;color:#6B7280;margin-top:3px">Não achou a empresa? Cadastre em Notas Fiscais → Tomadores.</div></div>
     <div class="field"><label>Descrição do serviço</label><textarea id="lv-desc" rows="4" oninput="window._lancarValor.descManual=true"></textarea></div>
@@ -7993,6 +7995,35 @@ const ibgePorUf = {};
 function nfDig(s) { return String(s || '').replace(/\D/g, ''); }
 function nfSemAcento(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim(); }
 function nfCnpj(c) { c = nfDig(c); return c.length === 14 ? c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : (c || '—'); }
+// ----- Lista de tomadores: mostra o CNPJ e deixa buscar por nome ou CNPJ -----
+function optTomador(t, tomId) {
+  const busca = nfSemAcento(`${t.nome} ${t.municipio || ''}`) + ' ' + nfDig(t.cnpj);
+  return `<option value="${t.id}" data-busca="${escaparTexto(busca)}" ${t.id === tomId ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(nfCnpj(t.cnpj))} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`;
+}
+function tomadorBuscaHTML(selectId) {
+  return `<input type="search" id="${selectId}-busca" placeholder="Buscar por nome ou CNPJ (Enter escolhe se houver só um)" autocomplete="off" style="margin-bottom:4px;font-size:12.5px"
+      oninput="filtrarTomadores('${selectId}', this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();filtrarTomadores('${selectId}', this.value, true)}">
+    <div id="${selectId}-busca-info" style="font-size:11px;color:#6B7280;margin-bottom:3px"></div>`;
+}
+function filtrarTomadores(selectId, termo, enter) {
+  const sel = document.getElementById(selectId), info = document.getElementById(selectId + '-busca-info');
+  if (!sel) return;
+  const palavras = nfSemAcento(termo).split(' ').filter(Boolean);
+  const achados = [];
+  [...sel.options].forEach(o => {
+    if (!o.dataset.busca) return; // "escolha o tomador", "outro tomador": sempre visíveis
+    const b = o.dataset.busca;
+    const ok = palavras.every(p => b.includes(p) || (nfDig(p) && b.includes(nfDig(p))));
+    o.hidden = !ok; o.style.display = ok ? '' : 'none';
+    if (ok) achados.push(o);
+  });
+  if (info) info.textContent = !palavras.length ? '' : !achados.length ? 'Nenhum tomador encontrado.' : achados.length === 1 ? '1 encontrado: aperte Enter para escolher.' : `${achados.length} encontrados: abra a lista abaixo e escolha.`;
+  if (enter && achados.length === 1 && sel.value !== achados[0].value) {
+    sel.value = achados[0].value;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    if (info) info.textContent = 'Escolhido: ' + achados[0].textContent;
+  }
+}
 function nfCTrib(c) { c = nfDig(c); return c.length === 6 ? `${c.slice(0,2)}.${c.slice(2,4)}.${c.slice(4)}` : c; }
 function nfNbs(c) { c = nfDig(c); return c.length === 9 ? `${c[0]}.${c.slice(1,5)}.${c.slice(5,7)}.${c.slice(7)}` : c; }
 function nfCnae(c) { c = nfDig(c); return c.length === 7 ? `${c.slice(0,4)}-${c[4]}/${c.slice(5)}` : c; }
@@ -8250,9 +8281,10 @@ function cartaoNotaNfse(e) {
       <div style="flex:1 1 420px;min-width:0">
       <div class="grid-2" style="gap:10px">
         <div class="field" style="margin:0"><label>Tomador</label>
-          <select ${travada ? 'disabled' : ''} onchange="trocarTomadorNfse('${e.id}', this.value)" style="${e.tomador_id ? '' : 'border-color:var(--warning)'}">
+          ${travada ? '' : tomadorBuscaHTML('nf-tom-' + e.id)}
+          <select id="nf-tom-${e.id}" ${travada ? 'disabled' : ''} onchange="trocarTomadorNfse('${e.id}', this.value)" style="${e.tomador_id ? '' : 'border-color:var(--warning)'}">
             ${e.tomador_id ? '' : '<option value="" selected>— escolha o tomador desta nota —</option>'}
-            ${tomadores.map(t => `<option value="${t.id}" ${t.id === e.tomador_id ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}
+            ${tomadores.map(t => optTomador(t, e.tomador_id)).join('')}
             <option value="__novo">+ Outro tomador (cadastrar pelo CNPJ)</option>
           </select></div>
         <div style="font-size:12px;color:#4B5563;line-height:1.7;padding-top:18px">
@@ -9106,7 +9138,8 @@ async function abrirPerfilNfse(clienteId) {
         <select id="nfp-modelo" onchange="atualizarPerfilNfse()"><option value="">— escolha —</option>${modelos.filter(m => m.ativo !== false || m.id === rascunho.modelo_id).map(m => `<option value="${m.id}" ${m.id === rascunho.modelo_id ? 'selected' : ''}>${escaparTexto(m.nome)}</option>`).join('')}</select>
         <button class="btn btn-sm" style="margin-top:6px" onclick="parametrizarCnpjNfse()" title="Busca os CNAEs do CNPJ: um só = usa direto; vários = você escolhe o serviço desta nota"><i class="ti ti-wand"></i> Parametrizar pelo CNPJ</button></div>
       <div class="field"><label>Tomador padrão</label>
-        <select id="nfp-tomador" onchange="atualizarPerfilNfse()"><option value="">— nenhum: escolho na hora de emitir —</option>${tomadores.map(t => `<option value="${t.id}" ${t.id === rascunho.tomador_padrao_id ? 'selected' : ''}>${escaparTexto(t.nome)} — ${escaparTexto(t.municipio || '')}/${escaparTexto(t.uf || '')}</option>`).join('')}</select></div>
+        ${tomadorBuscaHTML('nfp-tomador')}
+        <select id="nfp-tomador" onchange="atualizarPerfilNfse()"><option value="">— nenhum: escolho na hora de emitir —</option>${tomadores.map(t => optTomador(t, rascunho.tomador_padrao_id)).join('')}</select></div>
       <div class="field"><label>Município do cliente (código IBGE)</label>
         <div style="display:flex;gap:6px"><input id="nfp-cmun" value="${escaparTexto(rascunho.c_mun)}" maxlength="7" oninput="atualizarPerfilNfse()" placeholder="7 números">
         <button class="btn btn-sm" onclick="buscarIbgePerfilNfse()" title="Buscar pelo município e UF do cadastro"><i class="ti ti-search"></i></button></div>

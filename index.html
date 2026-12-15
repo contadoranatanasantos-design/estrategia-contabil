@@ -1791,7 +1791,9 @@ async function verDemanda(obId, obNome) {
   const obsPorCliente = {};
   const momentoPorCliente = {};
   const obsLista = await api(`cliente_obrigacoes?obrigacao_id=eq.${obId}&select=*`);
-  if (Array.isArray(obsLista)) obsLista.forEach(o => { obsPorCliente[o.cliente_id] = o.observacao || ''; if (o.momento) momentoPorCliente[o.cliente_id] = o.momento; });
+  const fichaPorCliente = {};
+  if (Array.isArray(obsLista)) obsLista.forEach(o => { obsPorCliente[o.cliente_id] = o.observacao || ''; if (o.momento) momentoPorCliente[o.cliente_id] = o.momento; fichaPorCliente[o.cliente_id] = { tipos: o.xml_tipos || '', origem: o.xml_origem || '', login: !!o.xml_precisa_login }; });
+  const ehXml = /XML/i.test(obNome); // só a tarefa de XML tem a ficha (tipo de nota, origem, login) e o "Fazer juntos"
   const escAttr = s => String(s||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   // Etapas (caixinhas extras por empresa nesta tarefa). Se as tabelas ainda não existirem no banco, a tela segue sem elas.
   let etapas = await api(`obrigacao_etapas?obrigacao_id=eq.${obId}&order=ordem,created_at`);
@@ -1800,6 +1802,10 @@ async function verDemanda(obId, obNome) {
   const etapaFeitaSet = new Set((Array.isArray(etapasFeitasLista) ? etapasFeitasLista : []).map(e => e.cliente_id + '-' + e.etapa_id));
   const etapasNaLista = etapas.length ? await api(`etapa_nao_aplica?obrigacao_id=eq.${obId}&select=cliente_id,etapa_id`) : [];
   const etapaNaSet = new Set((Array.isArray(etapasNaLista) ? etapasNaLista : []).map(e => e.cliente_id + '-' + e.etapa_id));
+  // Pendências coloridas (vermelho = precisa da Natana; amarelo = análise dela). Se o SQL ainda não foi rodado, a tela segue sem elas.
+  const pendLista = etapas.length ? await api(`etapa_pendencias?obrigacao_id=eq.${obId}&mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id,etapa_id,quem,motivo`) : [];
+  const pendMap = {};
+  (Array.isArray(pendLista) ? pendLista : []).forEach(p => { pendMap[p.cliente_id + '-' + p.etapa_id] = p; });
   const demandas = await api(`demandas?obrigacao_id=eq.${obId}&mes=eq.${mesSel}&ano=eq.${anoSel}`);
   const feitosDoMes = new Set(demandas.filter(d => d.feito).map(d => d.cliente_id));
   const vinculosDaTela = await vinculosDasTarefas(clienteObs, v => feitosDoMes.has(v.cliente_id));
@@ -1833,6 +1839,7 @@ async function verDemanda(obId, obNome) {
         <div style="display:flex;align-items:center;gap:14px">
           <div style="font-size:13px;color:#9CA3AF">${feitos}/${total} concluídos · ${pct}%</div>
           ${obDados?.processo_id ? `<button class="btn btn-sm no-print" style="border-color:var(--gold);color:var(--navy);font-weight:600" onclick="abrirComoFazer('${obDados.processo_id}')"><i class="ti ti-help-circle"></i> Como fazer?</button>` : ''}
+          ${ehXml ? `<button class="btn btn-sm btn-success no-print" onclick="abrirFazerJuntos('${obId}','${obNome.replace(/'/g,"\\'")}')" title="Vermelho = só você pode fazer. Aqui você chama o Claude e cola o que ele fez."><i class="ti ti-users-group"></i> Fazer juntos</button>` : ''}
           <button class="btn btn-sm no-print" onclick="abrirEtapasObrig('${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-list-check"></i> Etapas</button>
           <button class="btn btn-sm no-print" onclick="abrirLembreteObrig('${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-brand-whatsapp"></i> Lembrete WhatsApp</button>
           <button class="btn btn-sm btn-navy no-print" onclick="abrirGerenciarEmpresasObrig('${obId}','${obNome.replace(/'/g,"\\'")}')"><i class="ti ti-building"></i> Gerenciar empresas</button>
@@ -1898,8 +1905,9 @@ async function verDemanda(obId, obNome) {
               <td>
                 <textarea rows="1" class="no-print obs-demanda-input" data-original="${escAttr(obsPorCliente[co.cliente_id])}" placeholder="Observação..." oninput="ajustarAlturaObs(this)" onblur="salvarObservacaoDemanda(this,'${co.cliente_id}','${obId}')" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();this.blur()}" style="width:100%;min-height:32px;padding:6px 8px;border-radius:6px;border:1.5px solid #E5E7EB;font-size:12.5px;line-height:1.4;resize:none;overflow:hidden;font-family:inherit">${escAttr(obsPorCliente[co.cliente_id])}</textarea>
                 <div class="so-impressao">${escAttr(obsPorCliente[co.cliente_id])||'—'}</div>
+                ${ehXml ? fichaXmlHTML(co.cliente_id, obId, fichaPorCliente[co.cliente_id] || {}) : ''}
               </td>
-              ${etapas.map(e => { const na = etapaNaSet.has(co.cliente_id + '-' + e.id); const ok = !na && etapaFeitaSet.has(co.cliente_id + '-' + e.id); return `<td class="etapa-cel" data-na="${na?1:0}" style="text-align:center">${celulaEtapaHTML(co.cliente_id, obId, e.id, ok, na)}</td>`; }).join('')}
+              ${etapas.map(e => { const na = etapaNaSet.has(co.cliente_id + '-' + e.id); const ok = !na && etapaFeitaSet.has(co.cliente_id + '-' + e.id); return `<td class="etapa-cel" data-na="${na?1:0}" style="text-align:center;${ok ? 'background:#ECFDF5' : ''}">${celulaEtapaHTML(co.cliente_id, obId, e.id, ok, na, pendMap[co.cliente_id + '-' + e.id])}</td>`; }).join('')}
               <td class="status-cel">${badgeStatusDemanda(feito, dividida ? momento : '')}</td>
               ${precisaNf ? `<td>
                 ${notasCliente.length <= 1 ? `
@@ -2045,17 +2053,75 @@ async function toggleEtapaDemanda(checkbox, clienteId, obId, etapaId) {
     ? await api('demanda_etapas', 'POST', { cliente_id: clienteId, obrigacao_id: obId, etapa_id: etapaId, mes: mesSel, ano: anoSel })
     : await api(`demanda_etapas?cliente_id=eq.${clienteId}&etapa_id=eq.${etapaId}&mes=eq.${mesSel}&ano=eq.${anoSel}`, 'DELETE');
   if (!Array.isArray(res)) { checkbox.checked = !marcar; toast('Não consegui salvar a etapa.', 'error'); }
+  else await toggleEtapaDemandaCor(checkbox, clienteId, etapaId);
   atualizarAvisoEtapas();
 }
 
-function celulaEtapaHTML(clienteId, obId, etapaId, ok, na) {
+function celulaEtapaHTML(clienteId, obId, etapaId, ok, na, pend) {
   if (na) {
     return `<button class="no-print" title="Não se aplica a esta empresa — clique para desfazer" onclick="toggleEtapaNaoAplica(this,'${clienteId}','${obId}','${etapaId}',false)" style="border:none;background:none;color:#DC2626;font-size:20px;font-weight:700;cursor:pointer;line-height:1">✕</button><div class="so-impressao">N/A</div>`;
   }
-  return `<div class="no-print" style="display:flex;align-items:center;justify-content:center;gap:8px">
+  const pill = (!ok && pend) ? (pend.quem === 'voce'
+    ? `<div class="no-print" title="Só você pode fazer. Clique para tirar o aviso." onclick="limparPendenciaEtapa(this,'${clienteId}','${obId}','${etapaId}')" style="cursor:pointer;background:#FEE2E2;color:#991B1B;border-radius:6px;padding:2px 6px;font-size:11px;margin-bottom:4px;line-height:1.3">🔴 Precisa de você${pend.motivo ? '<br>' + String(pend.motivo).replace(/</g, '&lt;') : ''}</div>`
+    : `<div class="no-print" title="Para a sua análise. Clique para tirar o aviso." onclick="limparPendenciaEtapa(this,'${clienteId}','${obId}','${etapaId}')" style="cursor:pointer;background:#FEF3C7;color:#92400E;border-radius:6px;padding:2px 6px;font-size:11px;margin-bottom:4px;line-height:1.3">🟡 Sua análise${pend.motivo ? '<br>' + String(pend.motivo).replace(/</g, '&lt;') : ''}</div>`) : '';
+  return `${pill}<div class="no-print" style="display:flex;align-items:center;justify-content:center;gap:8px">
     <input type="checkbox" class="etapa-cb" ${ok?'checked':''} onchange="toggleEtapaDemanda(this,'${clienteId}','${obId}','${etapaId}')" style="width:18px;height:18px;cursor:pointer">
+    ${ok ? '' : `<button title="Só você pode fazer esta etapa (ex.: falta login): deixa vermelho" onclick="marcarPendenciaEtapa(this,'${clienteId}','${obId}','${etapaId}')" style="border:none;background:none;color:#FCA5A5;font-size:13px;cursor:pointer;padding:0;line-height:1">🚩</button>`}
     <button title="Não se aplica a esta empresa" onclick="toggleEtapaNaoAplica(this,'${clienteId}','${obId}','${etapaId}',true)" style="border:none;background:none;color:#D1D5DB;font-size:13px;cursor:pointer;padding:0;line-height:1">✕</button>
-  </div><div class="so-impressao">${ok?'OK':'—'}</div>`;
+  </div><div class="so-impressao">${ok?'OK':pend ? (pend.quem === 'voce' ? 'Precisa da Natana' : 'Em análise') : '—'}</div>`;
+}
+
+// Etapa feita: apaga o aviso vermelho/amarelo (se havia) e pinta a célula de verde.
+async function toggleEtapaDemandaCor(checkbox, clienteId, etapaId) {
+  const td = checkbox.closest('td');
+  if (checkbox.checked) {
+    await api(`etapa_pendencias?cliente_id=eq.${clienteId}&etapa_id=eq.${etapaId}&mes=eq.${mesSel}&ano=eq.${anoSel}`, 'DELETE');
+    td.style.background = '#ECFDF5';
+    td.querySelectorAll('div.no-print[onclick^="limparPendenciaEtapa"]').forEach(d => d.remove());
+    td.querySelector('button[onclick^="marcarPendenciaEtapa"]')?.remove();
+  } else {
+    td.style.background = '';
+  }
+}
+async function marcarPendenciaEtapa(btn, clienteId, obId, etapaId) {
+  const motivo = prompt('Por que só você pode fazer isto? (ex.: falta login no site)', 'falta login no site');
+  if (motivo === null) return;
+  await api(`etapa_pendencias?cliente_id=eq.${clienteId}&etapa_id=eq.${etapaId}&mes=eq.${mesSel}&ano=eq.${anoSel}`, 'DELETE');
+  const res = await api('etapa_pendencias', 'POST', { cliente_id: clienteId, obrigacao_id: obId, etapa_id: etapaId, mes: mesSel, ano: anoSel, quem: 'voce', motivo: motivo.trim() || null });
+  if (!Array.isArray(res)) { toast('Não consegui salvar (o SQL do "Fazer juntos" já foi rodado?).', 'error'); return; }
+  const td = btn.closest('td');
+  td.innerHTML = celulaEtapaHTML(clienteId, obId, etapaId, false, false, res[0]);
+  atualizarAvisoEtapas();
+}
+async function limparPendenciaEtapa(el, clienteId, obId, etapaId) {
+  const res = await api(`etapa_pendencias?cliente_id=eq.${clienteId}&etapa_id=eq.${etapaId}&mes=eq.${mesSel}&ano=eq.${anoSel}`, 'DELETE');
+  if (!Array.isArray(res)) { toast('Não consegui tirar o aviso.', 'error'); return; }
+  const td = el.closest('td');
+  td.innerHTML = celulaEtapaHTML(clienteId, obId, etapaId, false, false, null);
+}
+
+// Ficha da empresa na tarefa de XML: que notas ela emite, de onde vem o XML e se precisa da Natana para logar.
+const XML_TIPOS = [['NFCE', 'NFC-e'], ['NFE', 'NF-e'], ['NFSE', 'NFS-e']];
+const XML_ORIGENS = [['', 'De onde vem?'], ['gmail', 'Gmail'], ['site', 'Site do sistema'], ['portal_nacional', 'Portal Nacional (certificado)'], ['outro', 'Outro']];
+function fichaXmlHTML(clienteId, obId, f) {
+  const tipos = String(f.tipos || '').split(',').filter(Boolean);
+  const chip = ([v, t]) => `<button type="button" class="btn btn-sm ${tipos.includes(v) ? 'btn-navy' : ''}" data-tipo="${v}" onclick="this.classList.toggle('btn-navy');salvarFichaXml(this,'${clienteId}','${obId}')" style="font-size:11px;padding:2px 7px">${t}</button>`;
+  const rot = XML_ORIGENS.find(o => o[0] === f.origem)?.[1] || '';
+  return `<div class="no-print ficha-xml" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-top:5px">
+      ${XML_TIPOS.map(chip).join('')}
+      <select data-campo="origem" onchange="salvarFichaXml(this,'${clienteId}','${obId}')" style="height:26px;border-radius:6px;border:1.5px solid ${f.origem ? '#E5E7EB' : '#F59E0B'};font-size:11.5px;background:#fff">
+        ${XML_ORIGENS.map(([v, t]) => `<option value="${v}" ${f.origem === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <label style="font-size:11.5px;display:flex;align-items:center;gap:3px;cursor:pointer"><input type="checkbox" data-campo="login" ${f.login ? 'checked' : ''} onchange="salvarFichaXml(this,'${clienteId}','${obId}')"> preciso logar junto</label>
+    </div>
+    <div class="so-impressao">${tipos.map(v => XML_TIPOS.find(t => t[0] === v)?.[1]).join(', ') || '—'} · ${escaparTexto(rot)}${f.login ? ' · precisa logar' : ''}</div>`;
+}
+async function salvarFichaXml(el, clienteId, obId) {
+  const box = el.closest('.ficha-xml');
+  const tipos = [...box.querySelectorAll('[data-tipo]')].filter(b => b.classList.contains('btn-navy')).map(b => b.dataset.tipo).join(',');
+  const origem = box.querySelector('[data-campo="origem"]').value, login = box.querySelector('[data-campo="login"]').checked;
+  const res = await api(`cliente_obrigacoes?cliente_id=eq.${clienteId}&obrigacao_id=eq.${obId}`, 'PATCH', { xml_tipos: tipos || null, xml_origem: origem || null, xml_precisa_login: login });
+  if (!Array.isArray(res) || !res.length) { toast('Não consegui salvar a ficha (o SQL do "Fazer juntos" já foi rodado?).', 'error'); return; }
+  box.querySelector('[data-campo="origem"]').style.borderColor = origem ? '#E5E7EB' : '#F59E0B';
 }
 
 async function toggleEtapaNaoAplica(btn, clienteId, obId, etapaId, marcarNa) {
@@ -2090,6 +2156,119 @@ function atualizarAvisoEtapas() {
     }
     aviso.textContent = (pendente && completas) ? 'Etapas completas — pode marcar Feito' : '';
   });
+}
+
+// ===== "Fazer juntos": a Natana chama o Claude (copia o quadro) e depois cola o que ele fez (verde/vermelho/amarelo) =====
+async function abrirFazerJuntos(obId, obNome) {
+  if (!document.getElementById('ov-fazer-juntos')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-fazer-juntos" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:780px;max-height:92vh;overflow-y:auto" id="fazer-juntos"></div></div>`);
+  const box = document.getElementById('fazer-juntos');
+  box.innerHTML = '<div style="padding:20px;color:#9CA3AF"><i class="ti ti-loader"></i> Carregando...</div>';
+  document.getElementById('ov-fazer-juntos').classList.add('show');
+  const [vinc, etapas, feitas, nas, pend] = await Promise.all([
+    api(`cliente_obrigacoes?obrigacao_id=eq.${obId}&select=*,clientes(id,razao_social,segmento,status)`),
+    api(`obrigacao_etapas?obrigacao_id=eq.${obId}&order=ordem,created_at`),
+    api(`demanda_etapas?obrigacao_id=eq.${obId}&mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id,etapa_id`),
+    api(`etapa_nao_aplica?obrigacao_id=eq.${obId}&select=cliente_id,etapa_id`),
+    api(`etapa_pendencias?obrigacao_id=eq.${obId}&mes=eq.${mesSel}&ano=eq.${anoSel}&select=cliente_id,etapa_id,quem,motivo`)]);
+  const A = x => Array.isArray(x) ? x : [];
+  const vistos = new Set();
+  const clientes = A(vinc).filter(v => v.clientes && (!v.clientes.status || v.clientes.status === 'Ativo') && !vistos.has(v.cliente_id) && vistos.add(v.cliente_id))
+    .sort((a, b) => (a.clientes.razao_social || '').localeCompare(b.clientes.razao_social || '', 'pt-BR'));
+  const feitoSet = new Set(A(feitas).map(e => e.cliente_id + '-' + e.etapa_id)), naSet = new Set(A(nas).map(e => e.cliente_id + '-' + e.etapa_id));
+  const pendMap = Object.fromEntries(A(pend).map(e => [e.cliente_id + '-' + e.etapa_id, e]));
+  const listaEtapas = A(etapas);
+  const estado = (cid, eid) => naSet.has(cid + '-' + eid) ? { s: 'na' } : feitoSet.has(cid + '-' + eid) ? { s: 'feito' } : pendMap[cid + '-' + eid] ? { s: pendMap[cid + '-' + eid].quem, motivo: pendMap[cid + '-' + eid].motivo } : { s: 'aberto' };
+  const origemTxt = v => (XML_ORIGENS.find(o => o[0] === (v || '')) || [])[1] || 'não informada';
+  const linhas = clientes.map(v => ({ id: v.cliente_id, nome: v.clientes.razao_social, seg: v.clientes.segmento || 'sem segmento',
+    tipos: String(v.xml_tipos || '').split(',').filter(Boolean).map(t => (XML_TIPOS.find(x => x[0] === t) || [])[1]).filter(Boolean),
+    origem: origemTxt(v.xml_origem), login: !!v.xml_precisa_login, obs: (v.observacao || '').replace(/\s+/g, ' ').trim(),
+    etapas: listaEtapas.map(e => ({ nome: e.nome, ...estado(v.cliente_id, e.id) })) }));
+  window._fj = { obId, obNome, linhas, etapas: listaEtapas, feitoSet, naSet };
+  const rot = { feito: 'feito', voce: 'PRECISA DE VOCÊ', analise: 'SUA ANÁLISE', aberto: 'aberto', na: 'não se aplica' };
+  const texto = `FECHAMENTO FISCAL — tarefa "${obNome}" de ${meses[mesSel]}/${anoSel} no sistema.\nEstou disponível agora para fazermos juntos. Abaixo está o quadro de cada empresa.\n\n`
+    + linhas.map(l => `- ${l.nome} | ${l.seg} | notas: ${l.tipos.join(', ') || 'não informado'} | origem: ${l.origem} | logar junto: ${l.login ? 'SIM' : 'não'} | ${l.etapas.map(e => `${e.nome}: ${rot[e.s]}${e.motivo ? ' (' + e.motivo + ')' : ''}`).join('; ')}${l.obs ? ' | obs: ' + l.obs : ''}`).join('\n')
+    + `\n\nQuando terminar, me devolva o resultado no formato RESULTADO-XML para eu colar no sistema.`;
+  window._fj.texto = texto;
+  const cont = { feito: 0, voce: 0, analise: 0, aberto: 0 };
+  linhas.forEach(l => l.etapas.forEach(e => { if (cont[e.s] !== undefined) cont[e.s]++; }));
+  const logar = linhas.filter(l => l.login);
+  box.innerHTML = `
+    <div class="modal-title">Fazer juntos — ${escaparTexto(obNome)}</div>
+    <div class="modal-sub">${meses[mesSel]} ${anoSel}. <strong>Verde</strong> = o Claude já fez · <strong>Vermelho</strong> = só você pode fazer (login, relatório de cartão) · <strong>Amarelo</strong> = para a sua análise.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <span class="badge badge-success">🟢 ${cont.feito} feitas</span><span class="badge badge-danger">🔴 ${cont.voce} precisam de você</span>
+      <span class="badge badge-warning">🟡 ${cont.analise} para sua análise</span><span class="badge">${cont.aberto} ainda abertas</span></div>
+    ${logar.length ? `<div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:12px"><strong>Para logar junto (${logar.length}):</strong><br>${logar.map(l => `${escaparTexto(l.nome)} <span style="color:#6B7280">— ${escaparTexto(l.origem)}</span>`).join('<br>')}</div>` : '<div style="font-size:12.5px;color:#6B7280;margin-bottom:12px">Nenhuma empresa está marcada como "preciso logar junto". Marque na ficha de cada linha.</div>'}
+    <div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:12px">
+      <div style="font-weight:600;margin-bottom:4px">1. Chamar o Claude</div>
+      <div style="font-size:12.5px;color:#6B7280;margin-bottom:8px">Clique, abra a conversa com o Claude e cole (Ctrl+V). Ele já recebe o quadro de todas as empresas.</div>
+      <button class="btn btn-success" onclick="copiarFazerJuntos(this)"><i class="ti ti-copy"></i> Copiar o quadro para o Claude</button></div>
+    <div style="border:1px solid var(--border);border-radius:10px;padding:12px">
+      <div style="font-weight:600;margin-bottom:4px">2. Colar o que o Claude fez</div>
+      <div style="font-size:12.5px;color:#6B7280;margin-bottom:8px">Cole aqui o bloco RESULTADO-XML que ele te mandar. Você vê o que vai mudar antes de aplicar.</div>
+      <textarea id="fj-colar" rows="4" placeholder="Cole aqui..." style="width:100%;font-size:12px;font-family:monospace"></textarea>
+      <div id="fj-previa" style="margin-top:8px"></div>
+      <div style="margin-top:8px"><button class="btn btn-navy" onclick="previaResultadoClaude()"><i class="ti ti-eye"></i> Ver o que vai mudar</button></div></div>
+    <div class="modal-footer" style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn" onclick="document.getElementById('ov-fazer-juntos').classList.remove('show')">Fechar</button></div>`;
+}
+async function copiarFazerJuntos(btn) {
+  try { await navigator.clipboard.writeText(window._fj.texto); toast('Copiado! Cole na conversa com o Claude.', 'success'); }
+  catch (x) { const t = document.createElement('textarea'); t.value = window._fj.texto; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); toast('Copiado! Cole na conversa com o Claude.', 'success'); }
+}
+// Lê o bloco que o Claude devolve: { "mes": 12, "ano": 2026, "itens": [ { "cliente": "...", "etapa": "...", "status": "feito|voce|analise|limpar", "motivo": "..." } ] }
+function lerResultadoClaude(txt) {
+  const i = txt.indexOf('{'), j = txt.lastIndexOf('}');
+  if (i < 0 || j < i) throw new Error('não achei o bloco { ... } no texto colado');
+  let r; try { r = JSON.parse(txt.slice(i, j + 1)); } catch (x) { throw new Error('o texto colado está incompleto ou foi cortado (copie o bloco inteiro)'); }
+  if (!Array.isArray(r.itens)) throw new Error('faltou a lista "itens" no bloco');
+  if (r.mes !== undefined && (Number(r.mes) !== mesSel + 1 || Number(r.ano) !== anoSel)) throw new Error(`este resultado é de ${r.mes}/${r.ano}, mas você está na tarefa de ${mesSel + 1}/${anoSel}`);
+  return r.itens;
+}
+function previaResultadoClaude() {
+  const F = window._fj, box = document.getElementById('fj-previa');
+  let itens; try { itens = lerResultadoClaude(document.getElementById('fj-colar').value); } catch (x) { box.innerHTML = `<div style="color:var(--danger);font-size:13px">${escaparTexto(x.message)}</div>`; F.previa = null; return; }
+  const norm = nfSemAcento;
+  const acharCli = nome => { const n = norm(nome); let r = F.linhas.filter(l => norm(l.nome) === n); if (!r.length) r = F.linhas.filter(l => norm(l.nome).includes(n) || n.includes(norm(l.nome))); return r.length === 1 ? r[0] : null; };
+  const acharEt = nome => { const n = norm(nome); return F.etapas.find(e => norm(e.nome) === n) || F.etapas.find(e => norm(e.nome).includes(n) || n.includes(norm(e.nome))) || null; };
+  const ST = { feito: ['🟢', 'feito'], voce: ['🔴', 'precisa de você'], analise: ['🟡', 'sua análise'], limpar: ['⚪', 'tirar o aviso'] };
+  F.previa = itens.map(it => {
+    const cli = acharCli(it.cliente || ''), et = acharEt(it.etapa || ''), st = String(it.status || '').toLowerCase();
+    let problema = '';
+    if (!cli) problema = 'empresa não encontrada'; else if (!et) problema = 'etapa não encontrada'; else if (!ST[st]) problema = 'status inválido';
+    else if (F.naSet.has(cli.id + '-' + et.id)) problema = 'não se aplica: ignorado';
+    else if (F.feitoSet.has(cli.id + '-' + et.id) && st !== 'feito') problema = 'já está feito: não mexo';
+    else if (F.feitoSet.has(cli.id + '-' + et.id) && st === 'feito') problema = 'já estava feito';
+    return { cli, et, st, motivo: String(it.motivo || '').trim(), problema, rotulo: it.cliente + ' → ' + it.etapa };
+  });
+  const ok = F.previa.filter(x => !x.problema);
+  box.innerHTML = `<div style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:8px"><table class="table"><tbody>${F.previa.map(x => `<tr style="${x.problema ? 'color:#9CA3AF' : ''}">
+      <td style="font-size:12.5px">${escaparTexto(x.cli ? x.cli.nome : x.rotulo)}<div style="font-size:11px">${escaparTexto(x.et ? x.et.nome : '')}</div></td>
+      <td style="font-size:12.5px;white-space:nowrap">${ST[x.st] ? ST[x.st][0] + ' ' + ST[x.st][1] : escaparTexto(x.st)}${x.motivo ? `<div style="font-size:11px">${escaparTexto(x.motivo)}</div>` : ''}</td>
+      <td style="font-size:11.5px;color:${x.problema ? '#B45309' : '#059669'}">${x.problema || 'vai aplicar'}</td></tr>`).join('')}</tbody></table></div>
+    <div style="margin-top:8px;display:flex;gap:8px;align-items:center"><button class="btn btn-success" ${ok.length ? '' : 'disabled'} onclick="aplicarResultadoClaude()"><i class="ti ti-check"></i> Aplicar ${ok.length} mudança(s)</button>
+    <span style="font-size:12px;color:#6B7280">${F.previa.length - ok.length} ignorada(s)</span></div>`;
+}
+async function aplicarResultadoClaude() {
+  const F = window._fj, aplicar = (F.previa || []).filter(x => !x.problema);
+  if (!aplicar.length) return;
+  let feitas = 0, falhas = 0;
+  for (const x of aplicar) {
+    const filtro = `cliente_id=eq.${x.cli.id}&etapa_id=eq.${x.et.id}&mes=eq.${mesSel}&ano=eq.${anoSel}`;
+    let r;
+    if (x.st === 'feito') {
+      await api(`etapa_pendencias?${filtro}`, 'DELETE');
+      r = await api('demanda_etapas', 'POST', { cliente_id: x.cli.id, obrigacao_id: F.obId, etapa_id: x.et.id, mes: mesSel, ano: anoSel });
+    } else if (x.st === 'limpar') {
+      r = await api(`etapa_pendencias?${filtro}`, 'DELETE');
+    } else {
+      await api(`etapa_pendencias?${filtro}`, 'DELETE');
+      r = await api('etapa_pendencias', 'POST', { cliente_id: x.cli.id, obrigacao_id: F.obId, etapa_id: x.et.id, mes: mesSel, ano: anoSel, quem: x.st, motivo: x.motivo || null });
+    }
+    if (Array.isArray(r)) feitas++; else falhas++;
+  }
+  toast(`${feitas} mudança(s) aplicada(s)${falhas ? `, ${falhas} não deu(ram) certo (o SQL do "Fazer juntos" já foi rodado?)` : ''}.`, falhas ? 'error' : 'success');
+  document.getElementById('ov-fazer-juntos').classList.remove('show');
+  verDemanda(F.obId, F.obNome);
 }
 
 async function renderEtapasObrig() {

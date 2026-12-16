@@ -8390,7 +8390,7 @@ function renderNfse() {
 }
 
 // ===== Emitir notas do mês: prévia a partir do print, conferência, teste e emissão =====
-const NFSE_SIT = { preparada: ['badge-warning', 'Falta conferir'], conferida: ['badge-info', 'Conferida'], enviando: ['badge-navy', 'Enviando...'], emitida: ['badge-success', 'Emitida'], erro: ['badge-danger', 'Erro'], fora: ['badge-info', 'Emitida fora do sistema'] };
+const NFSE_SIT = { preparada: ['badge-warning', 'Falta conferir'], conferida: ['badge-info', 'Conferida'], enviando: ['badge-navy', 'Enviando...'], emitida: ['badge-success', 'Emitida'], erro: ['badge-danger', 'Erro'], fora: ['badge-info', 'Emitida fora do sistema'], cancelada: ['badge-danger', 'Cancelada'] };
 function nfseMesAnterior(mes, ano) { const m = (mes + 11) % 12; return `${meses[m].toLowerCase()} de ${mes === 0 ? ano - 1 : ano}`; }
 function nfseDescricao(tom, envio, mes, ano) {
   if (!tom) return '';
@@ -8515,7 +8515,7 @@ function cartaoNotaNfse(e) {
   const p = perfilPor[e.cliente_id] || {};
   const env = envios.find(x => x.id === e.envio_print_id);
   const sit = NFSE_SIT[e.situacao] || ['', e.situacao];
-  const travada = ['enviando', 'emitida', 'fora'].includes(e.situacao);
+  const travada = ['enviando', 'emitida', 'fora', 'cancelada'].includes(e.situacao);
   const mun = p.c_mun === '2704302' ? 'Maceió' : (cl.municipio || p.c_mun || '');
   return `<div class="card" id="nfse-nota-${e.id}" style="${e.situacao === 'emitida' ? 'opacity:.85' : ''}">
     <div class="card-header" style="flex-wrap:wrap;gap:8px">
@@ -8568,6 +8568,7 @@ function cartaoNotaNfse(e) {
 // O "espelho" do print ao lado da nota: ela compara sem abrir outra aba.
 // A trava continua: o botão Conferido só aparece depois que a imagem do print carregou na tela.
 function htmlConferirNfse(e, env) {
+  if (e.situacao === 'cancelada') return '<span style="font-size:12px;color:#B91C1C">Nota <strong>cancelada</strong> no Portal Nacional. Fica fora do total e não é emitida de novo.</span>';
   if (e.situacao === 'fora') return '<span style="font-size:12px;color:#6B7280">Emitida <strong>fora do sistema</strong> (à mão no Portal ou no site da prefeitura) e marcada em Prints de Comissão. O sistema não emite esta; o PDF é o que você importou na pasta de notas.</span>';
   if (['enviando', 'emitida'].includes(e.situacao)) return '';
   if (!e.tomador_id) return '<span style="font-size:12px;color:#92400E">Escolha o tomador para conferir e testar.</span>';
@@ -9853,8 +9854,11 @@ async function atualizarFluxoNotas() {
 
 function notaDoEnvioFluxo(env) { return window._nfse.emissoes.find(e => e.envio_print_id === env.id) || null; }
 function envioFeitoFluxo(env) { const n = notaDoEnvioFluxo(env); return env.status === 'emitida' || (n && ['emitida', 'fora'].includes(n.situacao)); }
+// Lançamentos do mês sem os de nota cancelada (a cancelada não conta no total nem nas etapas).
+const enviosValidosFluxo = id => (window._prints.enviosPor[id] || []).filter(env => (notaDoEnvioFluxo(env) || {}).situacao !== 'cancelada');
 function etapaFluxo(cl) {
-  const P = window._prints, envs = P.enviosPor[cl.id] || [];
+  const P = window._prints, envs = enviosValidosFluxo(cl.id);
+  if (!envs.length && (P.enviosPor[cl.id] || []).length) return 'concluido';
   if (!envs.length) return pularFluxo().has(cl.id) ? 'concluido' : (P.linkPor[cl.id] ? 'esperando' : 'pedir');
   const abertos = envs.filter(env => !envioFeitoFluxo(env));
   if (abertos.some(confPrintPendente)) return 'conferir';
@@ -9901,7 +9905,7 @@ function renderListaFluxo() {
   const busca = (F.busca || '').trim().toLowerCase();
   const cls = F.porEtapa[id].filter(cl => !busca || (cl.razao_social || '').toLowerCase().includes(busca));
   const ids = cls.map(cl => cl.id);
-  const notasDe = cl => (P.enviosPor[cl.id] || []).map(notaDoEnvioFluxo).filter(Boolean);
+  const notasDe = cl => enviosValidosFluxo(cl.id).map(notaDoEnvioFluxo).filter(Boolean);
   // Botão de lote da etapa.
   let lote = '';
   if (id === 'pedir' && ids.length) lote = `<button class="btn btn-success" onclick="fluxoEnviarLinks()"><i class="ti ti-brand-whatsapp"></i> Enviar o link para os ${ids.length}</button>`;
@@ -9926,7 +9930,8 @@ function renderListaFluxo() {
     return;
   }
   const linha = cl => {
-    const envs = P.enviosPor[cl.id] || [], notas = notasDe(cl);
+    const envs = enviosValidosFluxo(cl.id), notas = notasDe(cl);
+    const canceladas = (P.enviosPor[cl.id] || []).length - envs.length;
     const valor = envs.reduce((s, e) => s + Number(e.total || 0), 0);
     const probs = problemasFluxo(cl, id);
     let det = '', acoes = '';
@@ -9970,6 +9975,11 @@ function renderListaFluxo() {
       det = sem ? '<span style="color:#6B7280">sem nota neste mês</span>' : notas.map(n => n.numero_nfse ? `NF ${escaparTexto(String(n.numero_nfse).replace(/^0+/, ''))}` : 'nota').join(', ') + ' · entregue';
       acoes = sem ? btn('<i class="ti ti-arrow-back-up"></i> Voltar', `fluxoSemNota('${cl.id}', false)`) : btn('<i class="ti ti-download"></i>', `fluxoBaixarCliente('${cl.id}', this)`, '', 'Baixar de novo o PDF e a declaração das notas deste cliente (avisa se faltar o PDF de alguma nota)') + btn('<i class="ti ti-arrow-back-up"></i>', `fluxoEntregue('${cl.id}', false)`, '', notas.length > 1 ? 'Desmarcar a última nota entregue (volta para Entregar)' : 'Desmarcar entregue') + btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`);
     }
+    if (canceladas) {
+      if (!envs.length) { det = ''; acoes = btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`); }
+      det += `<div style="font-size:11.5px;color:#B91C1C">${canceladas} nota(s) cancelada(s), fora do total</div>`;
+    }
+    if (notasEmitidasFluxo(cl.id).length) acoes += btn('<i class="ti ti-ban"></i> Cancelada?', `abrirNotaCancelada('${cl.id}')`, '', 'A nota foi cancelada no Portal Nacional: registre aqui');
     return `<tr>
       <td style="min-width:220px"><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>
         ${probs.map(([t, on, b]) => `<div style="font-size:11.5px;color:#B45309;margin-top:2px"><i class="ti ti-alert-triangle"></i> ${t}${on ? ` <a href="#" onclick="event.preventDefault();${on}" style="color:#1D4ED8">${b}</a>` : ''}</div>`).join('')}</td>
@@ -9979,6 +9989,52 @@ function renderListaFluxo() {
   };
   document.getElementById('fluxo-lista').innerHTML = `<table class="table"><tbody>${cls.map(linha).join('')}</tbody></table>`;
 }
+// ---- Nota cancelada no Portal Nacional (16/12/2026) ----
+// O cancelamento é feito por ela no Portal. Aqui só se registra: a nota sai do total e da tarefa, nunca é emitida de
+// novo, e o PDF e a declaração NÃO são apagados (ganham "CANCELADA - " no nome).
+function abrirNotaCancelada(clienteId) {
+  const N = window._nfse, cl = nfseClienteDe(clienteId);
+  const notas = notasEmitidasFluxo(clienteId);
+  if (!document.getElementById('ov-cancelada')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-cancelada" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:600px;max-height:92vh;overflow-y:auto" id="cancelada"></div></div>`);
+  document.getElementById('cancelada').innerHTML = `
+    <div class="modal-title"><i class="ti ti-ban"></i> Qual nota foi cancelada?</div>
+    <div class="modal-sub">${escaparTexto(cl.razao_social || '')}. Primeiro confira no Portal Nacional que ela está mesmo cancelada. O sistema não cancela nada na Receita.</div>
+    ${notas.map(n => `<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)">
+      <div style="font-size:13px"><strong>NF ${escaparTexto(numeroNotaNfse(n))}</strong> · R$ ${valorNF(n.valor)}<div style="font-size:11.5px;color:#6B7280">${escaparTexto((N.tomadores.find(t => t.id === n.tomador_id) || {}).nome || 'sem tomador')}${n.emitida_em ? ' · ' + new Date(n.emitida_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''}</div></div>
+      <button class="btn btn-sm btn-danger" onclick="marcarNotaCancelada('${n.id}')">Esta foi cancelada</button></div>`).join('')}
+    <div class="modal-footer" style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn" onclick="fecharModal('ov-cancelada')">Fechar</button></div>`;
+  document.getElementById('ov-cancelada').classList.add('show');
+}
+async function marcarNotaCancelada(id) {
+  const e = acharNotaNfse(id);
+  if (!e) return;
+  const numero = numeroNotaNfse(e), cl = nfseClienteDe(e.cliente_id);
+  if (!confirm(`A nota nº ${numero} de ${cl.razao_social} (R$ ${valorNF(e.valor)}) está CANCELADA no Portal Nacional?\n\nEla sai do total e o valor sai da tarefa. O PDF e a declaração continuam guardados, com "CANCELADA" no nome.`)) return;
+  const r = await api(`nfse_emissoes?id=eq.${id}&situacao=in.(emitida,fora)`, 'PATCH', { situacao: 'cancelada' });
+  if (!Array.isArray(r) || !r[0]) { toast('Não consegui marcar como cancelada.', 'error'); return; }
+  Object.assign(e, r[0]);
+  const avisos = [], { mesDoc, anoDoc } = mesAnoNfse(e);
+  const doMes = lista => lista.find(x => x.mes === mesDoc && x.ano === anoDoc) || (lista.length === 1 ? lista[0] : null);
+  try {
+    const tarefas = await api('obrigacoes?precisa_nf=eq.true&select=id,prazo_final&order=prazo');
+    const tarefa = (Array.isArray(tarefas) ? tarefas : []).find(t => t.prazo_final) || (tarefas || [])[0];
+    const linhas = await api(`demanda_notas?cliente_id=eq.${e.cliente_id}&obrigacao_id=eq.${tarefa.id}&numero_nf=eq.${encodeURIComponent(numero)}&select=id,mes,ano,valor_nf`);
+    const linha = doMes((Array.isArray(linhas) ? linhas : []).filter(x => Math.abs(Number(x.valor_nf) - Number(e.valor)) < 0.005));
+    if (linha) await api(`demanda_notas?id=eq.${linha.id}`, 'DELETE');
+    else avisos.push('não achei esse valor na tarefa EMISSÃO DE NOTA FISCAL: confira lá');
+  } catch (x) { avisos.push('não consegui tirar o valor da tarefa: tire à mão'); }
+  try {
+    for (const nome of [nomePdfNfse(e), nomeDeclNfse(e)]) {
+      const docs = await api(`documentos?cliente_id=eq.${e.cliente_id}&tipo=eq.nf&nome_arquivo=eq.${encodeURIComponent(nome)}&select=id,mes,ano`);
+      const doc = doMes(Array.isArray(docs) ? docs : []);
+      if (doc) await api(`documentos?id=eq.${doc.id}`, 'PATCH', { nome_arquivo: `CANCELADA - ${nome}` });
+    }
+  } catch (x) { avisos.push('não consegui renomear o PDF/declaração na pasta'); }
+  document.getElementById('ov-cancelada').classList.remove('show');
+  toast(`Nota nº ${numero} marcada como cancelada.${avisos.length ? ' Atenção: ' + avisos.join('; ') : ''}`, avisos.length ? 'error' : 'success');
+  await pagFluxoNotas();
+}
+
 function fluxoBtnFora(cl) {
   return `<button class="btn btn-sm" onclick="abrirForaFluxo('${cl.id}')" title="Você emitiu no Portal Nacional, GISS Online ou site da prefeitura: anexe o PDF e o sistema registra, guarda na pasta e lança na tarefa"><i class="ti ti-file-upload"></i> Emiti fora do sistema</button>`;
 }

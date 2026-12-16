@@ -10223,6 +10223,19 @@ function resumoPortal(clienteId) {
     total: validas.reduce((s, n) => s + Number(n.valor || 0), 0), faltaPasta: validas.filter(n => !n.na_pasta) };
 }
 
+// Faturamento com o botão de copiar (16/12/2026), para colar no PGDAS-D de quem ela declara direto no e-CAC.
+// Com ISS retido, o PGDAS-D pede a receita em linhas separadas: mostra cada parte com o seu botão.
+function fatPortalHTML(c, r) {
+  const retido = r.validas.filter(n => n.iss_retido === true).reduce((s, n) => s + Number(n.valor || 0), 0);
+  const copiar = (chave, valor, titulo) => botaoCopiarFat('portal', chave, titulo, valor);
+  const fim = new Date((mesSel === 11 ? pdComp(0, anoSel + 1) : pdComp(mesSel + 1, anoSel)) + 'T00:00:00-03:00');
+  const antiga = new Date() >= fim && (!c.ultima_busca_em || new Date(c.ultima_busca_em) < fim);
+  return `<div style="font-weight:600">R$ ${valorNF(r.total)} ${r.validas.length ? copiar(c.cliente_id, r.total, 'Copiar o faturamento (para colar no PGDAS-D)') : ''}</div>
+    ${retido > 0 ? `<div style="font-size:12px;color:#4B5563;margin-top:4px">sem retenção R$ ${valorNF(r.total - retido)} ${r.total - retido > 0.004 ? copiar(c.cliente_id + '-sem', r.total - retido, 'Copiar a receita SEM retenção de ISS') : ''}</div>
+    <div style="font-size:12px;color:#B45309;margin-top:4px">com ISS retido R$ ${valorNF(retido)} ${copiar(c.cliente_id + '-ret', retido, 'Copiar a receita COM ISS retido')}</div>` : ''}
+    ${antiga ? '<div style="font-size:11.5px;color:var(--danger);margin-top:3px">clique em Buscar antes de copiar</div>' : ''}`;
+}
+
 function renderBuscaPortal() {
   const box = document.getElementById('busca-portal');
   if (!box) return;
@@ -10253,7 +10266,7 @@ function renderBuscaPortal() {
           ${c.ultimo_erro ? `<div style="font-size:11.5px;color:var(--danger)"><i class="ti ti-alert-triangle"></i> ${escaparTexto(String(c.ultimo_erro).slice(0, 220))}</div>` : ''}</td>
         <td style="font-size:12.5px;color:#4B5563">${quando(c.ultima_busca_em)}</td>
         <td style="text-align:right;font-size:12.5px">${r.validas.length}${r.canceladas.length ? ` <span style="color:var(--danger)">(+${r.canceladas.length} cancelada${r.canceladas.length > 1 ? 's' : ''})</span>` : ''}${r.tomadas.length ? `<div style="color:#6B7280">${r.tomadas.length} recebida(s)</div>` : ''}</td>
-        <td style="text-align:right;font-weight:600;white-space:nowrap">R$ ${valorNF(r.total)}</td>
+        <td style="text-align:right;white-space:nowrap">${fatPortalHTML(c, r)}</td>
         <td style="text-align:right;white-space:nowrap"><div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
           ${btn('<i class="ti ti-cloud-download"></i> Buscar', `buscarPortalCliente('${c.cliente_id}')`, '', 'Busca na Receita as notas novas deste cliente')}
           ${btn('<i class="ti ti-report"></i> Relatório', `relatorioPortal('${c.cliente_id}')`, '', 'Todas as notas do mês, com as canceladas e as recebidas')}

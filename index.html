@@ -9194,7 +9194,7 @@ async function posEmissaoNfse(e, r, silencioso) {
     if (cadastroTemEndereco(cl)) {
       const nomeDecl = `DECLARAÇÃO NF ${numero}.docx`;
       if (!(await documentoJaExiste(e.cliente_id, 'nf', null, nomeDecl, mesDoc, anoDoc))) {
-        const blob = await gerarDeclaracaoDocx({ nome: cl.razao_social, cnpj: cl.cnpj, endereco: enderecoCliente(cl), cidade: cl.municipio, destinatario: tom.nome || '', dia: hoje.getDate(), mes: mesDoc, ano: anoDoc });
+        const blob = await gerarDeclaracaoDocx({ nome: cl.razao_social, cnpj: cl.cnpj, endereco: enderecoCliente(cl), cidade: cl.municipio, destinatario: tom.nome || e.destinatario || '', dia: hoje.getDate(), mes: mesDoc, ano: anoDoc });
         const caminho = `${pasta}/${Date.now()}-${sanitizarNomeArquivo(nomeDecl)}`;
         const up = await storageFetch(`/object/documentos/${caminho}`, { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob });
         if (!up.ok) throw new Error('upload');
@@ -9980,6 +9980,8 @@ function renderListaFluxo() {
       det += `<div style="font-size:11.5px;color:#B91C1C">${canceladas} nota(s) cancelada(s), fora do total</div>`;
     }
     if (notasEmitidasFluxo(cl.id).length) acoes += btn('<i class="ti ti-ban"></i> Cancelada?', `abrirNotaCancelada('${cl.id}')`, '', 'A nota foi cancelada no Portal Nacional: registre aqui');
+    // Buscar no Portal Nacional: em qualquer etapa, para quem tem certificado A1.
+    if (nfseCert(cl.id) === 'ok') acoes = btn(`<i class="ti ti-cloud-download"></i> ${notas.some(n => ['emitida', 'fora'].includes(n.situacao)) ? 'Portal' : 'Buscar no Portal'}`, `fluxoBuscarPortal('${cl.id}', this)`, '', 'Busca as notas do mês no Portal Nacional e traz para o sistema as que faltam (não emite nada)') + acoes;
     return `<tr>
       <td style="min-width:220px"><div style="font-weight:500">${escaparTexto(cl.razao_social)}</div>
         ${probs.map(([t, on, b]) => `<div style="font-size:11.5px;color:#B45309;margin-top:2px"><i class="ti ti-alert-triangle"></i> ${t}${on ? ` <a href="#" onclick="event.preventDefault();${on}" style="color:#1D4ED8">${b}</a>` : ''}</div>`).join('')}</td>
@@ -10030,7 +10032,7 @@ async function marcarNotaCancelada(id) {
       if (doc) await api(`documentos?id=eq.${doc.id}`, 'PATCH', { nome_arquivo: `CANCELADA - ${nome}` });
     }
   } catch (x) { avisos.push('não consegui renomear o PDF/declaração na pasta'); }
-  document.getElementById('ov-cancelada').classList.remove('show');
+  document.getElementById('ov-cancelada')?.classList.remove('show');
   toast(`Nota nº ${numero} marcada como cancelada.${avisos.length ? ' Atenção: ' + avisos.join('; ') : ''}`, avisos.length ? 'error' : 'success');
   await pagFluxoNotas();
 }
@@ -10439,6 +10441,167 @@ async function guardarPortalCliente(id) {
   await carregarBuscaPortal(); renderBuscaPortal();
   if (avisos.length) alert('Guardado, com atenção:\n' + avisos.join('\n'));
   else toast('PDF na pasta e valores na tarefa!', 'success');
+}
+
+// ---- Espelho do Portal Nacional na própria linha (16/12/2026) ----
+// Pedido dela: o sistema tem que ficar IGUAL ao Portal. O botão busca as notas do cliente na Receita, compara com as do
+// sistema e traz só as que faltam (registradas como "fora do sistema", nunca emitidas de novo). O cliente continua na
+// lista dele: o registro da busca nasce desligado, então não vai para "quem emite sozinho".
+async function fluxoBuscarPortal(id, botao) {
+  const nome = nfseClienteDe(id).razao_social || 'cliente', cert = nfseCert(id);
+  if (cert !== 'ok') { toast(`${nome}: ${NFSE_CERT_ROT[cert][1]}. Para buscar no Portal precisa do certificado A1 na ficha do cliente.`, 'error'); return; }
+  if (!(window._busca || {}).ok) { toast('A busca no Portal ainda não está ligada neste sistema.', 'error'); return; }
+  const original = botao ? botao.innerHTML : '';
+  if (botao) { botao.disabled = true; botao.innerHTML = '<i class="ti ti-loader"></i> Buscando...'; }
+  try {
+    const ja = await api(`nfse_busca_clientes?cliente_id=eq.${id}&select=cliente_id`);
+    const reg = Array.isArray(ja) && ja.length ? ja : await api('nfse_busca_clientes', 'POST', { cliente_id: id, ativo: false });
+    if (!Array.isArray(reg) || !reg.length) throw new Error('não consegui começar a busca. Tente de novo.');
+    const r = await buscarPortalUm(id);
+    if (!r.ok) throw new Error(r.mensagem);
+    await carregarBuscaPortal();
+    await abrirEspelhoPortal(id, r.aviso);
+  } catch (x) { toast(`${nome}: ${x.message}`, 'error'); }
+  finally { if (botao) { botao.disabled = false; botao.innerHTML = original; } }
+}
+// Compara as notas do mês no Portal com as do sistema. Cada nota do Portal vira:
+// ok (já está) | trazer (falta) | cancelar (cancelada lá, ativa aqui) | cancelada | conferir (parecida: ela decide).
+function compararPortal(portal, sistema, envios, mes, ano) {
+  const igual = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
+  const num = x => String(x || '').replace(/^0+/, '');
+  const feita = e => e.situacao === 'emitida' || e.situacao === 'fora';
+  const doMes = e => e.mes === mes && e.ano === ano;
+  const usadas = new Set(), enviosUsados = new Set();
+  // 1º quem casa pela chave de acesso; depois pelo número (notas registradas pelo PDF não têm chave).
+  const linhas = portal.map(n => {
+    const s = sistema.find(e => !usadas.has(e.id) && n.chave_acesso && e.chave_acesso === n.chave_acesso);
+    if (s) usadas.add(s.id);
+    return { n, s };
+  });
+  linhas.forEach(l => {
+    if (l.s) return;
+    l.s = sistema.find(e => !usadas.has(e.id) && !(e.chave_acesso && l.n.chave_acesso) && num(e.numero_nfse) && num(e.numero_nfse) === num(l.n.numero_nfse));
+    if (l.s) usadas.add(l.s.id);
+  });
+  linhas.forEach(l => {
+    const n = l.n, s = l.s;
+    if (n.situacao !== 'normal') { l.tipo = s && feita(s) ? 'cancelar' : 'cancelada'; return; }
+    if (s) {
+      if (s.situacao === 'cancelada') { l.tipo = 'conferir'; l.motivo = 'aqui está como cancelada, mas no Portal está ativa'; }
+      else if (s.situacao === 'enviando') { l.tipo = 'conferir'; l.motivo = 'o sistema ainda está enviando esta nota'; }
+      else if (!igual(s.valor, n.valor)) { l.tipo = 'conferir'; l.motivo = `aqui o valor é R$ ${valorNF(s.valor)}`; }
+      else l.tipo = feita(s) ? 'ok' : 'trazer';
+      if (s.envio_print_id) enviosUsados.add(s.envio_print_id);
+      return;
+    }
+    // Mesmo valor já dado como emitido aqui: sem número, completa; com outro número, não traz (evita nota em dobro).
+    const semNum = sistema.find(e => !usadas.has(e.id) && doMes(e) && feita(e) && !num(e.numero_nfse) && igual(e.valor, n.valor));
+    if (semNum) { usadas.add(semNum.id); enviosUsados.add(semNum.envio_print_id); Object.assign(l, { tipo: 'trazer', s: semNum, envioId: semNum.envio_print_id }); return; }
+    const outra = sistema.find(e => !usadas.has(e.id) && doMes(e) && feita(e) && igual(e.valor, n.valor) && !portal.some(p => num(p.numero_nfse) === num(e.numero_nfse)));
+    if (outra) { usadas.add(outra.id); l.tipo = 'conferir'; l.motivo = `aqui já existe a nota nº ${num(outra.numero_nfse)} com este mesmo valor`; return; }
+    // Valor lançado no mês e ainda não emitido pelo sistema: a nota do Portal é essa.
+    for (const env of envios) {
+      if (enviosUsados.has(env.id)) continue;
+      const e = sistema.find(x => x.envio_print_id === env.id);
+      if (e && (feita(e) || e.situacao === 'cancelada' || usadas.has(e.id))) continue;
+      if (!igual(e ? e.valor : env.total, n.valor)) continue;
+      enviosUsados.add(env.id);
+      if (e && e.situacao === 'enviando') { usadas.add(e.id); l.tipo = 'conferir'; l.motivo = 'há uma nota deste valor sendo enviada pelo sistema'; return; }
+      if (e) usadas.add(e.id);
+      Object.assign(l, { tipo: 'trazer', s: e, envioId: env.id });
+      return;
+    }
+    l.tipo = 'trazer';
+  });
+  const soSistema = sistema.filter(e => doMes(e) && feita(e) && !usadas.has(e.id));
+  const pendentes = envios.filter(env => {
+    if (enviosUsados.has(env.id) || env.status === 'emitida') return false;
+    const e = sistema.find(x => x.envio_print_id === env.id);
+    return !e || !(feita(e) || e.situacao === 'cancelada');
+  });
+  return { linhas, soSistema, pendentes };
+}
+async function abrirEspelhoPortal(id, aviso) {
+  const cl = nfseClienteDe(id);
+  const sistema = await api(`nfse_emissoes?cliente_id=eq.${id}&select=id,cliente_id,envio_print_id,mes,ano,valor,situacao,numero_nfse,chave_acesso`);
+  if (!Array.isArray(sistema)) throw new Error('não consegui ler as notas do sistema');
+  const portal = window._busca.notas.filter(n => n.cliente_id === id && n.papel === 'emitida');
+  const C = compararPortal(portal, sistema, window._prints.enviosPor[id] || [], mesSel, anoSel);
+  window._espelho = { id, mes: mesSel, ano: anoSel, ...C };
+  const num = x => String(x || '').replace(/^0+/, '') || '?';
+  const soma = ls => ls.reduce((s, x) => s + Number(x.valor || 0), 0);
+  const ativas = portal.filter(n => n.situacao === 'normal'), faltam = C.linhas.filter(l => l.tipo === 'trazer'), ok = C.linhas.filter(l => l.tipo === 'ok');
+  const situacao = l => l.tipo === 'ok' ? `<span style="color:#059669">✓ já está no sistema (${l.s.situacao === 'fora' ? 'emitida pelo Portal' : 'emitida pelo sistema'})</span>`
+    : l.tipo === 'trazer' ? '<span style="color:#1D4ED8;font-weight:600">falta no sistema</span>'
+    : l.tipo === 'cancelada' ? '<span style="color:#9CA3AF">cancelada no Portal (não conta)</span>'
+    : l.tipo === 'conferir' ? `<span style="color:#B45309"><i class="ti ti-alert-triangle"></i> conferir: ${escaparTexto(l.motivo)}</span>`
+    : `<span style="color:#B91C1C">cancelada no Portal, ativa aqui</span> ${acharNotaNfse(l.s.id) ? `<button class="btn btn-sm" onclick="espelhoCancelar('${l.s.id}')">Marcar cancelada</button>` : '(está em outro mês no sistema)'}`;
+  const alerta = t => `<div style="font-size:12.5px;color:#92400E;background:#FEF3C7;border-radius:8px;padding:8px 10px;margin-top:8px">${t}</div>`;
+  if (!document.getElementById('ov-espelho')) document.body.insertAdjacentHTML('beforeend', `<div class="overlay" id="ov-espelho" onclick="if(event.target===this)this.classList.remove('show')"><div class="modal" style="width:min(950px,96vw);max-height:94vh;overflow-y:auto" id="espelho"></div></div>`);
+  document.getElementById('espelho').innerHTML = `
+    <div class="modal-title"><i class="ti ti-cloud-download"></i> ${escaparTexto(cl.razao_social || '')} — Portal Nacional, ${meses[mesSel]}/${anoSel}</div>
+    <div class="modal-sub">No Portal: <strong>${ativas.length} nota(s), R$ ${valorNF(soma(ativas))}</strong> · já no sistema: <strong>${ok.length}</strong> · faltam: <strong>${faltam.length}</strong></div>
+    ${aviso ? alerta(escaparTexto(aviso)) : ''}
+    <div style="max-height:52vh;overflow:auto;margin-top:8px"><table class="table"><thead><tr><th>Nº</th><th>Emissão</th><th>Tomador</th><th style="text-align:right">Valor</th><th>No sistema</th></tr></thead><tbody>
+      ${C.linhas.map(l => `<tr><td>${escaparTexto(num(l.n.numero_nfse))}</td><td>${l.n.emitida_em ? new Date(l.n.emitida_em).toLocaleDateString('pt-BR', { timeZone: 'America/Maceio' }) : ''}</td><td style="font-size:12.5px">${escaparTexto(l.n.contraparte_nome || '')}</td><td style="text-align:right;white-space:nowrap">R$ ${valorNF(l.n.valor)}</td><td style="font-size:12.5px">${situacao(l)}</td></tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:#9CA3AF">O Portal não tem nota emitida por este cliente neste mês.</td></tr>'}
+    </tbody></table></div>
+    ${C.soSistema.length ? alerta(`Está no sistema mas <strong>não veio do Portal</strong>: ${C.soSistema.map(e => `nº ${escaparTexto(num(e.numero_nfse))} (R$ ${valorNF(e.valor)})`).join(', ')}. Confira (pode ser nota do site da prefeitura).`) : ''}
+    ${C.pendentes.length ? alerta(`Há valor lançado e ainda <strong>não emitido</strong>: ${C.pendentes.map(e => 'R$ ' + valorNF(e.total)).join(', ')}. Não bateu com nenhuma nota do Portal: confira antes de emitir.`) : ''}
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+      ${faltam.length ? `<button class="btn btn-success" onclick="trazerDoPortal(this)" title="Registra como emitida fora do sistema, guarda o PDF e a declaração e lança na tarefa EMISSÃO DE NOTA FISCAL"><i class="ti ti-folder-down"></i> Trazer ${faltam.length} nota(s) para o sistema</button>` : ''}
+      <button class="btn btn-navy" onclick="fecharModal('ov-espelho')">Fechar</button>
+    </div>`;
+  document.getElementById('ov-espelho').classList.add('show');
+}
+async function espelhoCancelar(notaId) {
+  await marcarNotaCancelada(notaId);
+  await abrirEspelhoPortal(window._espelho.id);
+}
+async function trazerDoPortal(botao) {
+  const E = window._espelho, N = window._nfse;
+  if (E.mes !== mesSel || E.ano !== anoSel) { toast('O mês da tela mudou. Busque de novo.', 'error'); return; }
+  const faltam = E.linhas.filter(l => l.tipo === 'trazer'), avisos = [];
+  let feitas = 0;
+  botao.disabled = true;
+  for (const [i, l] of faltam.entries()) {
+    const n = l.n, numero = String(n.numero_nfse || '').replace(/^0+/, '');
+    botao.innerHTML = `<i class="ti ti-loader"></i> Trazendo ${i + 1} de ${faltam.length}...`;
+    try {
+      const linha = await api(`nfse_baixadas?id=eq.${n.id}&select=xml_nfse`);
+      const xml = Array.isArray(linha) && linha[0] && linha[0].xml_nfse;
+      if (!xml) throw new Error('o XML não foi guardado');
+      const pdf = await gerarDanfsePdf(xml); // o PDF primeiro: se falhar, nada é registrado
+      const tom = N.tomadores.find(t => nfDig(t.cnpj) === nfDig(n.contraparte_doc || ''));
+      const dados = { situacao: 'fora', conferida_em: null, erro: null, numero_nfse: numero, chave_acesso: n.chave_acesso, valor: n.valor, emitida_em: n.emitida_em };
+      if (tom) dados.tomador_id = tom.id;
+      let res;
+      if (l.s) {
+        if (l.s.situacao === 'emitida') delete dados.situacao;
+        res = await api(`nfse_emissoes?id=eq.${l.s.id}&situacao=in.(preparada,conferida,erro,fora,emitida)`, 'PATCH', dados);
+      } else {
+        let envioId = l.envioId, criado = null;
+        if (!envioId) {
+          const env = await api('envios_print', 'POST', { cliente_id: E.id, mes: E.mes, ano: E.ano, comissao: n.valor, premio: 0, total: n.valor, observacao: 'Trazida do Portal Nacional', status: 'recebido' });
+          if (!Array.isArray(env) || !env[0]) throw new Error('não consegui criar o lançamento');
+          envioId = criado = env[0].id;
+        }
+        const modelo = N.modelos.find(m => m.id === N.perfilPor[E.id]?.modelo_id);
+        res = await api('nfse_emissoes', 'POST', { cliente_id: E.id, envio_print_id: envioId, mes: E.mes, ano: E.ano, tomador_id: null,
+          c_trib_nac: modelo ? modelo.c_trib_nac : null, c_nbs: modelo ? modelo.c_nbs : null, descricao: 'Nota emitida fora do sistema (Portal Nacional)', ...dados });
+        // Lançamento sem nota ficaria como "falta emitir": apaga para não haver emissão em dobro.
+        if ((!Array.isArray(res) || !res[0]) && criado) await api(`envios_print?id=eq.${criado}`, 'DELETE');
+      }
+      if (!Array.isArray(res) || !res[0]) throw new Error('não consegui registrar a nota');
+      const a = await posEmissaoNfse({ ...res[0], destinatario: n.contraparte_nome || '' }, { numero, pdf_b64: pdf }, true);
+      if (a.length) avisos.push(`NF ${numero}: ${a.join('; ')}`);
+      else await api(`nfse_baixadas?id=eq.${n.id}`, 'PATCH', { na_pasta: true });
+      feitas++;
+    } catch (x) { avisos.push(`NF ${numero || '?'}: ${x.message}`); }
+  }
+  await pagFluxoNotas();
+  await abrirEspelhoPortal(E.id);
+  if (avisos.length) alert(`${feitas} nota(s) trazida(s). Atenção:\n` + avisos.join('\n'));
+  else toast(`${feitas} nota(s) trazida(s) do Portal.`, 'success');
 }
 
 // Relatório do mês de UM cliente: todas as notas (emitidas, canceladas e recebidas).

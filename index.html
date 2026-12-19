@@ -30,15 +30,25 @@
     .logo-area img { width: 140px; }
     .nav { padding: 16px 12px; flex: 1; overflow-y: auto; }
     .nav-section { font-size: 11px; color: rgba(255,255,255,0.35); text-transform: uppercase; letter-spacing: 1px; padding: 14px 12px 6px; }
-    .nav-section[data-grupo] { cursor: pointer; display: flex; align-items: center; justify-content: space-between; user-select: none; }
-    .nav-section[data-grupo]:hover { color: rgba(255,255,255,0.7); }
-    .nav-section[data-grupo] i { font-size: 13px; transition: transform 0.15s; }
-    .nav-section.fechado i { transform: rotate(-90deg); }
+    /* Menu em blocos (19/12/2026, pedido dela, no estilo do PGDAS-D): cada grupo é uma faixa colorida e os botões ficam "grudados" embaixo.
+       Para trocar a cor das faixas, mude só --menu-grupo (ex.: #2E7D4F para verde). */
+    :root { --menu-grupo: #B8922A; }
+    .nav-section[data-grupo] { cursor: pointer; display: flex; align-items: center; gap: 10px; user-select: none; background: var(--menu-grupo); color: #fff; font-size: 12.5px; font-weight: 700; letter-spacing: 0.8px; padding: 11px 14px; margin-top: 12px; border-radius: 8px 8px 0 0; transition: filter 0.15s; }
+    .nav-section[data-grupo]:first-child, .nav > .nav-section[data-grupo]:first-of-type { margin-top: 0; }
+    .nav-section[data-grupo]:hover { filter: brightness(1.08); color: #fff; }
+    .nav-section[data-grupo] > i:first-child { font-size: 17px; }
+    .nav-section[data-grupo] > i:last-child { font-size: 14px; margin-left: auto; transition: transform 0.15s; }
+    .nav-section.fechado { border-radius: 8px; }
+    .nav-section.fechado > i:last-child { transform: rotate(-90deg); }
+    .nav-grupo { background: rgba(255,255,255,0.07); padding: 6px; border-radius: 0 0 8px 8px; }
     .nav-grupo.fechado { display: none; }
+    .nav-grupo .nav-item { margin-bottom: 2px; }
+    .nav-grupo .nav-item:last-child { margin-bottom: 0; }
     .nav-item { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: var(--radius); cursor: pointer; font-size: 14.5px; color: rgba(255,255,255,0.7); margin-bottom: 3px; transition: all 0.15s; }
     .nav-item i { font-size: 17px; }
     .nav-item:hover { background: rgba(255,255,255,0.08); color: #fff; }
     .nav-item.active { background: var(--gold); color: #fff; }
+    .nav-grupo .nav-item.active { background: #fff; color: var(--navy); font-weight: 600; }
     .sidebar-footer { padding: 14px 16px; border-top: 1px solid rgba(255,255,255,0.1); }
     .user-row { display: flex; align-items: center; gap: 10px; }
     .user-avatar { width: 38px; height: 38px; border-radius: 50%; background: var(--gold); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; color: #fff; flex-shrink: 0; }
@@ -142,36 +152,36 @@
     <div class="logo-area"><img src="logo-branco.png" alt="Estratégia Contábil"></div>
     <nav class="nav">
       <!-- Menu em grupos (teste de 03/12/2026). Clique no nome do grupo para fechar/abrir; o sistema lembra. -->
-      <div class="nav-section" data-grupo="principal" onclick="alternarGrupoMenu('principal')">Principal <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-section" data-grupo="principal" onclick="alternarGrupoMenu('principal')"><i class="ti ti-home-2"></i> Principal <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="principal">
       <div class="nav-item active" onclick="ir('dashboard',this)"><i class="ti ti-layout-dashboard"></i> Dashboard</div>
       <div class="nav-item" onclick="ir('clientes',this)"><i class="ti ti-users"></i> Carteira de Clientes</div>
       </div>
-      <div class="nav-section" data-grupo="rotina" onclick="alternarGrupoMenu('rotina')">Rotina do mês <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-section" data-grupo="rotina" onclick="alternarGrupoMenu('rotina')"><i class="ti ti-calendar-event"></i> Rotina do mês <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="rotina">
       <div class="nav-item" onclick="ir('demandas',this)"><i class="ti ti-checkbox"></i> Gestão de Tarefas</div>
       <div class="nav-item" onclick="ir('solicitacoes',this)"><i class="ti ti-message-2-check"></i> Solicitações</div>
       <div class="nav-item" onclick="ir('lotes',this)"><i class="ti ti-cloud-upload"></i> Upload e Download</div>
       <div class="nav-item" onclick="ir('processos',this)"><i class="ti ti-list-check"></i> Processos</div>
       </div>
-      <div class="nav-section" data-grupo="emissao" onclick="alternarGrupoMenu('emissao')">Emissão de notas <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-section" data-grupo="emissao" onclick="alternarGrupoMenu('emissao')"><i class="ti ti-file-invoice"></i> Emissão de notas <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="emissao">
       <div class="nav-item" onclick="ir('fluxo',this)"><i class="ti ti-route"></i> Notas do mês</div>
       </div>
-      <div class="nav-section" data-grupo="documentos" onclick="alternarGrupoMenu('documentos')">Documentos <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-section" data-grupo="documentos" onclick="alternarGrupoMenu('documentos')"><i class="ti ti-folders"></i> Documentos <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="documentos">
       <div class="nav-item" onclick="ir('empresas',this)"><i class="ti ti-building"></i> Gestão Documental</div>
       <div class="nav-item" onclick="ir('certificados',this)"><i class="ti ti-certificate"></i> Certificado Digital</div>
       <div class="nav-item" onclick="ir('legalizacao',this)"><i class="ti ti-file-certificate"></i> Legalização</div>
       </div>
-      <div class="nav-section" data-grupo="financeiro" onclick="alternarGrupoMenu('financeiro')">Financeiro <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-section" data-grupo="financeiro" onclick="alternarGrupoMenu('financeiro')"><i class="ti ti-cash"></i> Financeiro <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="financeiro">
       <div class="nav-item" onclick="ir('receber',this)"><i class="ti ti-trending-up"></i> Receber — Mensais</div>
       <div class="nav-item" onclick="ir('recebleg',this)"><i class="ti ti-file-certificate"></i> Receber — Legalização</div>
       <div class="nav-item" onclick="ir('fatgeral',this)"><i class="ti ti-chart-bar"></i> Faturamento geral</div>
       <div class="nav-item" onclick="ir('pagar',this)"><i class="ti ti-trending-down"></i> Contas a pagar</div>
       </div>
-      <div class="nav-section" data-grupo="sistema" onclick="alternarGrupoMenu('sistema')">Relatórios e sistema <i class="ti ti-chevron-down"></i></div>
+      <div class="nav-section" data-grupo="sistema" onclick="alternarGrupoMenu('sistema')"><i class="ti ti-settings"></i> Relatórios e sistema <i class="ti ti-chevron-down"></i></div>
       <div class="nav-grupo" data-grupo="sistema">
       <div class="nav-item" onclick="ir('relatorios',this)"><i class="ti ti-report"></i> Relatórios</div>
       <div class="nav-item" onclick="ir('configuracoes',this)"><i class="ti ti-settings"></i> Configurações</div>

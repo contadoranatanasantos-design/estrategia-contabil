@@ -9211,16 +9211,18 @@ async function posEmissaoNfse(e, r, silencioso) {
 // Regra de 15/12/2026: XML não fica como arquivo no sistema, só no Drive. Este botão tira do banco os XMLs das notas de
 // serviço do mês (emitidas pelo sistema + emitidas pelo cliente e baixadas do Portal Nacional, sem canceladas) num .zip,
 // uma pasta por empresa, para salvar em EMPRESAS\<cliente>\FATURAMENTO - XML\ano\MM.ano e importar no Domínio.
-async function baixarXmlsDoMes(btn) {
+// clienteId (opcional, 19/12/2026): baixa só os XMLs dessa empresa, sem juntar as outras.
+async function baixarXmlsDoMes(btn, clienteId) {
   const original = btn ? btn.innerHTML : '';
-  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader"></i> Juntando os XMLs...'; }
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="ti ti-loader"></i> Juntando...'; }
   try {
     const fimMes = mesSel === 11 ? pdComp(0, anoSel + 1) : pdComp(mesSel + 1, anoSel);
+    const filtroCl = clienteId ? `&cliente_id=eq.${encodeURIComponent(clienteId)}` : '';
     const [emitidas, baixadas] = await Promise.all([
-      api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&situacao=eq.emitida&xml_nfse=not.is.null&select=cliente_id,numero_nfse,xml_nfse&order=numero_nfse`),
-      api(`nfse_baixadas?papel=eq.emitida&situacao=eq.normal&xml_nfse=not.is.null&emitida_em=gte.${encodeURIComponent(pdComp(mesSel, anoSel) + 'T00:00:00-03:00')}&emitida_em=lt.${encodeURIComponent(fimMes + 'T00:00:00-03:00')}&select=cliente_id,numero_nfse,xml_nfse&order=numero_nfse`)]);
+      api(`nfse_emissoes?mes=eq.${mesSel}&ano=eq.${anoSel}&situacao=eq.emitida&xml_nfse=not.is.null${filtroCl}&select=cliente_id,numero_nfse,xml_nfse&order=numero_nfse`),
+      api(`nfse_baixadas?papel=eq.emitida&situacao=eq.normal&xml_nfse=not.is.null${filtroCl}&emitida_em=gte.${encodeURIComponent(pdComp(mesSel, anoSel) + 'T00:00:00-03:00')}&emitida_em=lt.${encodeURIComponent(fimMes + 'T00:00:00-03:00')}&select=cliente_id,numero_nfse,xml_nfse&order=numero_nfse`)]);
     const lista = [...(Array.isArray(emitidas) ? emitidas : []), ...(Array.isArray(baixadas) ? baixadas : [])];
-    if (!lista.length) { toast('Não há XML de nota de serviço neste mês.', 'error'); return; }
+    if (!lista.length) { toast(clienteId ? 'Esta empresa não tem XML de nota de serviço neste mês.' : 'Não há XML de nota de serviço neste mês.', 'error'); return; }
     const clientes = window._nfse.todosClientes || [], zip = new JSZip(), vistos = new Set(), porEmpresa = {};
     let falhas = 0;
     for (const n of lista) {
@@ -9235,7 +9237,8 @@ async function baixarXmlsDoMes(btn) {
     }
     const blob = await zip.generateAsync({ type: 'blob' });
     const url = URL.createObjectURL(blob), a = document.createElement('a');
-    a.href = url; a.download = `XMLs-notas-de-servico-${meses[mesSel]}-${anoSel}.zip`;
+    const nomeUnica = clienteId ? sanitizarPastaBackup(empresaCurtaNf((clientes.find(c => c.id === clienteId) || {})) || 'empresa') : '';
+    a.href = url; a.download = clienteId ? `XMLs-servico-${nomeUnica}-${meses[mesSel]}-${anoSel}.zip` : `XMLs-notas-de-servico-${meses[mesSel]}-${anoSel}.zip`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     alert(`Baixado: ${vistos.size - falhas} XML(s) de ${Object.keys(porEmpresa).length} empresa(s).\n\nExtraia o .zip e salve cada pasta no Drive, em EMPRESAS > (empresa) > FATURAMENTO - XML > ${anoSel} > ${String(mesSel + 1).padStart(2, '0')}.${anoSel}.\n\nOs XMLs de comércio (NF-e e NFC-e) não passam por aqui: eles já vêm direto para o Drive.${falhas ? `\n\nAtenção: ${falhas} nota(s) sem XML guardado.` : ''}`);
@@ -9979,7 +9982,8 @@ function renderListaFluxo() {
       if (!envs.length) { det = ''; acoes = btn('<i class="ti ti-plus"></i> outra nota', `abrirLancarValorPrint('${cl.id}')`); }
       det += `<div style="font-size:11.5px;color:#B91C1C">${canceladas} nota(s) cancelada(s), fora do total</div>`;
     }
-    if (notasEmitidasFluxo(cl.id).length) acoes += btn('<i class="ti ti-ban"></i> Cancelada?', `abrirNotaCancelada('${cl.id}')`, '', 'A nota foi cancelada no Portal Nacional: registre aqui');
+    if (notasEmitidasFluxo(cl.id).length) acoes += btn('<i class="ti ti-ban"></i> Cancelada?', `abrirNotaCancelada('${cl.id}')`, '', 'A nota foi cancelada no Portal Nacional: registre aqui')
+      + btn('<i class="ti ti-file-zip"></i> XML', `baixarXmlsDoMes(this, '${cl.id}')`, '', 'Baixa só os XMLs de serviço deste cliente neste mês (para importar no Domínio), sem juntar as outras empresas');
     // Buscar no Portal Nacional: em qualquer etapa, para quem tem certificado A1.
     if (nfseCert(cl.id) === 'ok') acoes = btn(`<i class="ti ti-cloud-download"></i> ${notas.some(n => ['emitida', 'fora'].includes(n.situacao)) ? 'Portal' : 'Buscar no Portal'}`, `fluxoBuscarPortal('${cl.id}', this)`, '', 'Busca as notas do mês no Portal Nacional e traz para o sistema as que faltam (não emite nada)') + acoes;
     return `<tr>
@@ -10328,6 +10332,7 @@ function renderBuscaPortal() {
         <td style="text-align:right;white-space:nowrap"><div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
           ${btn('<i class="ti ti-cloud-download"></i> Buscar', `buscarPortalCliente('${c.cliente_id}')`, '', 'Busca na Receita as notas novas deste cliente')}
           ${btn('<i class="ti ti-report"></i> Relatório', `relatorioPortal('${c.cliente_id}')`, '', 'Todas as notas do mês, com as canceladas e as recebidas')}
+          ${r.validas.length ? btn('<i class="ti ti-file-zip"></i> XML', `baixarXmlsDoMes(this, '${c.cliente_id}')`, '', 'Baixa só os XMLs de serviço deste cliente neste mês (para importar no Domínio), sem juntar as outras empresas') : ''}
           ${r.faltaPasta.length ? btn(`<i class="ti ti-folder-down"></i> Guardar ${r.faltaPasta.length} na pasta`, `guardarPortalCliente('${c.cliente_id}')`, 'btn-success', 'PDF na pasta de notas do mês e número/valor na tarefa EMISSÃO DE NOTA FISCAL (o XML sai pelo botão Baixar XMLs do mês)') : (r.validas.length ? '<span class="badge badge-success" style="align-self:center">na pasta ✓</span>' : '')}
           ${btn('<i class="ti ti-x"></i>', `removerBuscaPortal('${c.cliente_id}')`, '', 'Tirar este cliente da busca (as notas já baixadas continuam guardadas)')}
         </div></td></tr>`; }).join('')}
